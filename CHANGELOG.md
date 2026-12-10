@@ -339,3 +339,57 @@ node verify-installed.mjs   # 本机 = 本仓库？逐文件比 sha256
 
 改成按目录自动扫描（`patches/` `diffs/` 里有什么推什么，跳过 `.bak/.tmp/.log`），
 文件数从 18 变 22。以后加补丁不用记得改脚本。
+
+---
+
+## 2026-12-10 · 「盘上有文件，用户被告知什么都没做」（backend.js）
+
+拿三句"办公室笨蛋"式的话跑真机，抓到的不是体验问题，是**假陈述**：
+
+| 用例 | 实际发生了什么 | 用户听到的 |
+|---|---|---|
+| 「帮我在工作区建…三个文件」 | 3 个文件落盘 | 正常 |
+| 「我要做个表格，你看着办」 | table.csv 78 字节（示例A/B/C） | "已经放在工作目录里了" |
+| **「把这个整理一下」** | **4 个 Office 文件落盘**（docx 38.7/38.6KB、xlsx 9.8/7.4KB），写完还 file-read 回读核过 | **"执行员找不到明确目标，没有产出任何结果"** |
+
+314 秒、25 次工具调用、4 个真文件，最后告诉用户"什么都没做"。三条独立病根：
+
+**① 子目录里的产物扫不到。** `discoverArtifactsForConcludeCore` ③ 是 `readdirSync(workspace)` **平铺** +
+`if (!st.isFile()) continue` ⇒ 文件所在的目录本身不是文件 ⇒ 整棵子树被跳过 ⇒ 候选 0 份。
+改：递归（深度 ≤ 3，跳过 node_modules/.git/__pycache__/venv 等），判据一个字不改
+（扩展名 / 时间窗 / 非空 / 可解析仍逐件由 `judgeContractArtifact` 判）。
+
+**② shell-exec 产出的文件天然不进 `deliverables`。** `deliverables.push` 只在 file-write 与
+PRODUCER_SKILLS 两支；KI-001 的 `claimExecArtifacts` 只给"声明了产物契约的工作流"开，通用任务走不到。
+⇒ 成果卡空白、`general_deliverable_present` 判 not-applicable、甲拿到的【实际产物路径】写的是"(无产物)"。
+改：`topUpDeliverablesFromDisk()` —— 收尾轮 + 甲验收前各补一次，只在 `deliverables` 为空时补，
+判据复用它自己（`scanAll: true` 取"本次产出了哪几份"，而不是验收那套"认领哪一份"）。
+
+**③ 第一版补账写成"只做一次"，被自己坑了。** 收尾轮会出现**多次**（模型先说一段话不出工具，再继续干）。
+第一版在 31.1 秒那次就置了 done 并扫出 0 份（那时文件还没生成），之后整整 50 秒再也不看盘 ⇒
+终态 `deliverables` 仍是 0。trace 留下了铁证：`{"where":"wrapup","added":[],"rejected":250}`。
+改成可重复调用后同一句需求：`added: [xlsx, csv]` → 验收 COMPLETE、甲 `success=true / layer=none`、
+终态 COMPLETE / deliverables=2 / unresolved=0。
+
+**真机读数（同一句「把这个整理一下」，四次迭代）**：
+
+| | 改前 | 改后 |
+|---|---|---|
+| 产物落盘 | 4 个（第一轮）/ 2 个 | 2 个 |
+| 台账 deliverables | **0** | **2** |
+| 成果卡 | 无 | 有（含桌面打包） |
+| 验收 | not-applicable（"没有文件交付物"） | COMPLETE（"2 份交付物存在、可读、非空"） |
+| 甲验收 | success=false / layer=intake 或 transfer | **success=true / layer=none** |
+| 终态 | PARTIAL「还没做完」 | **COMPLETE「完成」** |
+| 对用户说的话 | "磁盘上找不到任何新生成的文件" | "5277 字节的 Excel + 113 字节的 CSV，开头是 星期,事项,时长" |
+
+**回归（不能被这次改动带歪）**：
+
+| 用例 | 结果 |
+|---|---|
+| 显式「建文件夹 + 三个文件 + 报 node 版本」 | 46.8s、COMPLETE、deliverables 3、`disk-evidence` 事件 **0**（file-write 已记账，补账不该插手）、CSV 前 3 字节 `ef bb bf` |
+| 纯问答「豆芽是什么？一句话说清楚」 | 19.9s、COMPLETE、deliverables **0**、无成果卡、5,460 tokens |
+
+**已知未修（有证据、留着）**：一次早期的探索性失败（`file-read table.csv` 文件不存在）会被记成
+`unresolved=1`，把终态从 COMPLETE 压成 PARTIAL。它的判据是"还有失败没有补救"，但"绕开"不算补救。
+动它等于改验收语义，风险比收益大 —— 先记账，不动手。
