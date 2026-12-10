@@ -5,6 +5,102 @@
 
 ---
 
+## 2026-12-10 · 第三轮：两个"点了头还不干活"的缺陷
+
+背景：用户定调「主要工作是做豆芽，GitHub 只是账本」。本轮从真实 trace 反推，
+**先把三个假问题排掉**（见文末"本轮排除的假问题"），只留下有铁证的两处。
+
+### 1. 一条写作建议被串成了执行禁令（最严重）
+
+**缺陷**
+用户原话：「帮我在工作区建一个项目文件夹…顺便告诉我 node 版本。」——**全程没说过任何一个"不要"**。
+但实际运行的终态是：
+
+```
+{"state":"BLOCKED","reason":"clarify-asked","facts":{"turns":0,"usedTokens":0}}
+```
+
+`turns: 0`——一轮都没跑。模型对用户说的是：
+> 因当前环境禁止执行系统命令，无法获取 node 版本
+> 硬要求：…；**禁止：执行命令行 / 跑 python 脚本 / shell 命令**
+
+**根因（指令串层）**
+`roleAgents.js:148-149` 有一条**给甲的写作风格指导**：
+
+> 「执行命令要慎用…不要写成"执行系统命令/shell/python 脚本去检查"」
+> （本意：步骤里要点名具体工具名，别写含混的"执行命令"）
+
+甲把它理解成**用户约束**，写进了 `constraints`；`formatContractForUser:280` 把 constraints
+拼成「硬要求：…」交给乙；而 prompt 又告诉乙「plan 是你唯一的行动依据，你被禁止自己想办法」。
+⇒ 乙严格照办，一个命令都不敢跑 ⇒ 用户看到"环境禁止执行"。
+
+**这是"给笨蛋用"的致命形态**：用户读到"环境禁止执行"只会认为软件坏了，而真相是
+agent 把自己的一条写作建议当成了用户禁令。
+
+**修复**（`src/main/roleAgents.js`）
+- `constraints` 字段定义加硬约束：「只装用户原话里点名的…这不是你的写作规则栏」
+- 新增规则：「"禁止："必须以用户亲口说过的"不要/别/不许"为唯一依据；不许把系统侧的
+  "等待授权"写成"环境不允许/禁止执行"」
+- 在源头那条「执行命令要慎用」后面直接标注「这是你写 plan 时的措辞要求，不是用户的禁令」
+
+**验证（同一任务、修复前后对比）**
+
+| | 修复前 | 修复后 |
+|---|---|---|
+| 工具调用 | **0** | **7** |
+| 文件产出 | 无 | 3 个真实落盘（932B / 1565B / 400B） |
+| shell-exec | 被拦 | 真的执行了 |
+| 终态 | `BLOCKED` | **`COMPLETE`** |
+| 磁盘核验 | — | `file-list` 3 项，字节数吻合；CSV 前 3 字节 `EF BB BF` |
+
+### 2. 用户点了「确认计划」，闸门还锁着
+
+**缺陷**
+`backend.js:12660` 用户确认计划后只设了局部变量 `planAcked = true`，
+**没有升级 `intentMode`** —— 而真正拦人的 `isSkillAllowed(name, intentMode)` 只读后者。
+
+两套授权状态不一致：
+- CONFIRM 档的门：已放行（`planAcked = true`）
+- intent 闸门：仍锁着（`intentMode` 还是 QUESTION）
+
+**证据（纯函数实测，非推断）**
+```js
+isSkillAllowed('shell-exec','QUESTION') → {allowed:false, reason:'needs-authorization'}
+isSkillAllowed('file-write','QUESTION') → {allowed:false}
+isSkillAllowed('shell-exec','EXECUTE')  → {allowed:true,  reason:'authorized'}
+```
+真实 trace `task_mxd380ye_lem819`：13 次 `{"gate":"未获执行授权","skill":"shell-exec"}`，
+模型最后说「第 13 次被系统在"执行前"拦下——一个文件都没落盘」。
+
+**修复**（`backend.js`）
+在 `planAcked = true` 分支补齐授权升级，与另外三处「因用户答复升级」的登记点完全一致
+（用户给素材 `:12400`、答完澄清 `:12564`、历史澄清 `:12445`）：
+```js
+intentMode = INTENT_MODE.EXECUTE;
+deliveryAuthGranted = true;
+lastExecGrantedAt.set(ownerKeyOf(payload), Date.now());
+```
+为什么这不是安全让步：「确认计划」是比「给素材/答澄清」更强的一次点头——用户看过步骤清单
+并按下了确认键。升级后仍受 confirm 门、工具熔断、交付自检约束，代价面不变。
+
+---
+
+## 本轮排除的三个假问题（记下来，别再犯）
+
+| 我一度以为 | 实际 | 怎么证伪的 |
+|---|---|---|
+| 模型会绕开 file-write 用 shell 写 CSV，导致无 BOM | 514 次 shell-exec 调用里**一次都没有**用于写 CSV | grep 全部 trace 的 command 字段 |
+| lazy 披露把 file-write 漏了，模型拿不到写文件能力 | `CORE_SKILL_IDS` **本来就含 file-write**（核心档，永远可见） | 读 `lazyTools.js` 导出 + 实测真实任务确实成功写了文件 |
+| 42 个任务 `verdictReason` 全为空 = 归因丢失 | `verdictReason` 设计上"空串 = 常规聚合，原因在 results 里" | 读 `workflowRunner.js:845` 的字段注释 |
+
+**教训**：trace 是历史快照，不代表当前版本行为。上面三条里有两条源于拿 12-07/12-08 的
+老 trace 当现在的 bug（其中"13 次拦截"那次，当时的 `classifyIntent` 确实还会把
+"你去查一下"判成 QUESTION，现在返回 `EXECUTE`）。**凡用历史 trace 下结论，
+先确认它的时间和版本，再用当前版本实测一次。**
+
+---
+
+
 ## 2026-12-10 · 第二轮：给不懂技术的人用（红线修复）
 
 背景：产品定位明确为「给办公室里的笨蛋用的」。使用者不会看日志、说不清卡点、报错只会截图。
