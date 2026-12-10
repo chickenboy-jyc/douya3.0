@@ -11,8 +11,8 @@
         "kind": "asar",
         "inner": "src/main/backend.js"
       },
-      "sha256": "05a9d6340e16932b5823bf3dbdcb5b5ad5c111ad74e16d908a658fb69cb3d85f",
-      "bytes": 1065524,
+      "sha256": "5d9f11a233c4e11a0823095fa777cff21c5480d59b5f1a24fb877fbc7da6ecdf",
+      "bytes": 1068615,
       "baseline": {
         "sha256": "ac8ca6d73898858ae5dbe9ef51931da8206d4a1f2b14aff9a6cd7076e6a4eeed",
         "bytes": 1058031
@@ -83,9 +83,24 @@
         "kind": "asar",
         "inner": "src/main/roleAgents.js"
       },
-      "sha256": "92fcac71b284c8ee7af62cece6457fe05ec4a9d451fc2ec4e791388f6c3fbbaa",
-      "bytes": 48635,
+      "sha256": "855c8efcbea5c2fbc6f430b7b0f63f506ccb43146588f6e3d06cbf24a1513a19",
+      "bytes": 51401,
       "baseline": null,
+      "added": false
+    },
+    {
+      "id": "intent-gate-delivery-auth",
+      "patch": "patches/intentGate.js",
+      "target": {
+        "kind": "asar",
+        "inner": "src/main/intentGate.js"
+      },
+      "sha256": "7967b7b756728403faa49f1440844d6cbb5d6057f8663a027b12c285d71b3074",
+      "bytes": 104212,
+      "baseline": {
+        "sha256": "2f927c85ce00b23880197e69a2062d38e5909e40af55dc37cb22907f6ee02697",
+        "bytes": 101423
+      },
       "added": false
     }
   ],
