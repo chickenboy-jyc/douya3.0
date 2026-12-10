@@ -229,14 +229,30 @@
 
   function render(d) {
     var s = d.summary, m = d.meta;
+    var co = m.closeout || null;
+    var coState = co && co.state;
     var html = '';
+    // ★ 2026-12-10：没有收尾记录这件事必须摆在最显眼处。
+    //   改前这里只有「终态 -」一个破折号，紧挨着「耗时 302.3s / 工具 8 (0) / 闸门 1」，
+    //   读起来和"正常跑完"几乎同形。而真实情况是进程在任务中途被杀了（关窗/任务管理器/崩溃），
+    //   文件可能只写了一半。用户来回放就是为了搞清"为什么没结果"，
+    //   回放却告诉他一切正常 —— 这比不回放更贵。
+    if (co && coState !== 'finished' && co.hint) {
+      var isDead = coState === 'abandoned';
+      var barColor = isDead ? '#e5484d' : '#d97706';
+      html += '<div style="margin:10px 0 14px;padding:11px 14px;border-radius:8px;border:1px solid ' + barColor +
+        ';border-left-width:4px;background:rgba(128,128,128,.06);color:inherit;font-size:13px;line-height:1.65">' +
+        '<b style="color:' + barColor + '">' + esc(co.label) + '</b><br>' +
+        esc(String(co.hint).replace(/\*\*/g, '')) + '</div>';
+    }
     html += '<div class="summary">' +
-      '<div class="stat"><div class="k">终态</div><div class="v" style="font-size:15px">' + esc((s.terminal && s.terminal.state) || '-') + '</div></div>' +
+      '<div class="stat' + (coState === 'abandoned' ? ' bad' : '') + '"><div class="k">收尾</div><div class="v" style="font-size:15px">' +
+      esc((s.terminal && s.terminal.state) || (co ? co.label : '-')) + '</div></div>' +
       '<div class="stat"><div class="k">轮次 / LLM</div><div class="v">' + s.turns + ' / ' + s.llmCalls + '</div></div>' +
       '<div class="stat' + (s.failedTools ? ' bad' : '') + '"><div class="k">工具调用（失败）</div><div class="v">' + s.toolCalls + ' (' + s.failedTools + ')</div></div>' +
       '<div class="stat' + (s.gates ? ' bad' : '') + '"><div class="k">闸门拦截</div><div class="v">' + s.gates + '</div></div>' +
       '<div class="stat bad"><div class="k">Token 消耗</div><div class="v">' + Number(s.tokens.total).toLocaleString() + '</div></div>' +
-      '<div class="stat"><div class="k">耗时</div><div class="v" style="font-size:15px">' + (m.durationMs / 1000).toFixed(1) + ' s</div></div>' +
+      '<div class="stat"><div class="k">' + (coState === 'abandoned' ? '到最后一条事件' : '耗时') + '</div><div class="v" style="font-size:15px">' + (m.durationMs / 1000).toFixed(1) + ' s</div></div>' +
       '</div>';
     html += '<div class="goal-box"><div class="label">原始需求 · ' + esc(m.model || '') + ' · ' + esc(m.sessionId || '-') + '</div>' +
       '<div class="text">' + esc(m.goal || '(未记录)') + '</div></div>';
