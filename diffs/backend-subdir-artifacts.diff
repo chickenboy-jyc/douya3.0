@@ -1,0 +1,178 @@
+diff --git a/C:/Users/kjmm-26050601/AppData/Local/Temp/backend.prev2.js b/patches/backend.js
+index c180826..a11ec50 100644
+--- a/C:/Users/kjmm-26050601/AppData/Local/Temp/backend.prev2.js
++++ b/patches/backend.js
+@@ -4335,6 +4335,17 @@ function discoverArtifactsForConcludeCore(o) {
+   const hasExts = opt.hasExts === true;
+   const extLabel = String(opt.extLabel || '未声明');
+   const runArtifacts = Array.isArray(opt.runArtifacts) ? opt.runArtifacts : [];
++  /**
++   * ★ 2026-12-10【scanAll：工作区扫描这一级要不要"只取最新一份"】
++   *
++   * 默认 false —— 验收口径不变（`same[0]`，理由见下面 paths 收口那段：同级谁属于本任务无法区分，多取就是猜）。
++   * 传 true 只给**交付台账补账**用（收尾时 `deliverables` 为空、要从磁盘证据补清单那处）：
++   *   台账要回答的是"这次到底产出了哪几个文件"，而一次任务产出 4 份是常态
++   *   （实测 task_mxhhafux_emmwdd：csv+xlsx 各一份，只认最新一份 ⇒ 另一份在成果卡上凭空消失）。
++   *   时间窗仍是硬闸（mtime >= startedAt），所以"多取"取到的仍然是"本任务动过的"，
++   *   不是"碰巧同级的别人的文件"。
++   */
++  const scanAll = opt.scanAll === true;
+ 
+   const rejected = [];
+   const cands = [];
+@@ -4361,16 +4372,45 @@ function discoverArtifactsForConcludeCore(o) {
+     addCand(path.isAbsolute(s) ? s : path.resolve(workspace, s), 'trace-write');
+   }
+   // ③ 工作区扫描（本任务开始之后落地的、且扩展名属于契约的，才算"候选"）
+-  try {
+-    for (const n of fs.readdirSync(workspace)) {
+-      const abs = path.join(workspace, n);
++  /**
++   * ★★★ 2026-12-10【必须递归 —— 子目录里的产物整个扫不到】
++   *
++   * 实测 `task_mxhgzlsi_90ekyp`（用户原话「把这个整理一下」）：模型写 `_m.py`，用
++   *   python-docx / openpyxl 生成 4 个文件到新建的 `项目启动_整理版_20261210/` 子目录
++   *   （01_启动会会议纪要.docx 38.7KB、02_本周执行计划.docx 38.6KB、
++   *     03_客户名单_整理版.xlsx 9.8KB、04_本周待办跟踪表.xlsx 7.4KB），并 file-read 回读核过内容。
++   * 而这里原本是 `readdirSync(workspace)` **平铺** + `if (!st.isFile()) continue` ⇒
++   *   那 4 个文件所在的目录本身不是文件 ⇒ 整棵子树被跳过 ⇒ 候选 0 份 ⇒
++   *   `general_deliverable_present` 判 not-applicable、甲拿到 `deliverables: 0` 之后
++   *   对用户说「执行员找不到明确目标，**没有产出任何结果**」。
++   *   **盘上躺着 4 个文件，用户被告知什么都没做** —— 这是这个产品最不能犯的错。
++   *
++   * 改法只动"看几层"（1 → 3），判据一个字不改：扩展名 / 时间窗 / 非空 / 可解析
++   *   仍然全部由 `judgeContractArtifact()` 逐件判（禁止第二套标准）。
++   * 跳过依赖与缓存目录：那里面的文件是环境噪音，不是用户要的东西，扫进来只会污染候选集。
++   */
++  const SCAN_SKIP_DIRS = new Set(['node_modules', '.git', '.svn', '__pycache__', '.venv', 'venv',
++    '.cache', '.idea', '.vscode', 'dist-info', 'site-packages']);
++  const scanWalk = (dir, depth) => {
++    if (depth > 3) return;
++    let names = [];
++    try { names = fs.readdirSync(dir); } catch { return; }
++    for (const n of names) {
++      if (n.charAt(0) === '.') continue;
++      const abs = path.join(dir, n);
+       let st = null;
+       try { st = fs.statSync(abs); } catch { continue; }
++      if (st.isDirectory()) {
++        if (SCAN_SKIP_DIRS.has(n)) continue;
++        scanWalk(abs, depth + 1);
++        continue;
++      }
+       if (!st.isFile()) continue;
+       if (hasExts && !extOk(abs)) continue;   // 扩展名不属于契约 ⇒ 不当候选（也就不必解释）
+       addCand(abs, 'workspace-scan');
+     }
+-  } catch { /* 工作区读不到：不兜底（宁可不认，也不拿假路径去认） */ }
++  };
++  if (workspace) scanWalk(workspace, 0);   // 工作区读不到 ⇒ 自然零候选（宁可不认，也不拿假路径去认）
+ 
+   const ok = [];
+   for (const cand of cands) {
+@@ -4443,8 +4483,8 @@ function discoverArtifactsForConcludeCore(o) {
+     // 工作区扫描这一级只取最新一份：同级文件谁属于本任务**无法区分**，多取就是猜。
+     // （`same` 已由上面的排序保证"非备份在前、同级最新在前" ⇒ `same[0]` 就是该认领的那一份）
+     const nonBackup = same.filter((x) => !(x.backup && x.backup.is));
+-    paths = (top === 'workspace-scan') ? [same[0].path] : same.map((x) => x.path);
+-    if (top === 'workspace-scan' && same.length > 1) {
++    paths = (top === 'workspace-scan' && !scanAll) ? [same[0].path] : same.map((x) => x.path);
++    if (top === 'workspace-scan' && !scanAll && same.length > 1) {
+       for (const extra of same.slice(1)) {
+         const isBak = !!(extra.backup && extra.backup.is);
+         /**
+@@ -7575,6 +7615,68 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：
+     }
+     invalidateChangedProjectEvidence();
+   };
++  /**
++   * ★★★ 2026-12-10【磁盘证据补账】`deliverables` 为空时，用磁盘事实把清单补上。
++   *
++   * 为什么必须有这一层（实测 task_mxhgzlsi_90ekyp / task_mxhhghdi_wac2gu：「把这个整理一下」）：
++   *   模型用 shell-exec 跑 python 脚本产出 docx/xlsx（写完还 file-read 回读核过），
++   *   而 `deliverables.push` 只在 file-write 与 PRODUCER_SKILLS 两支 —— **shell-exec 不进账**
++   *   （KI-001 的 claimExecArtifacts 只给"声明了产物契约的工作流"开，通用任务走不到）。
++   *   ⇒ `deliverables = 0` ⇒ 成果卡空白、验收 `general_deliverable_present` 判 not-applicable、
++   *   甲验收拿到的【实际产物路径】写的是"(无产物)" ⇒ 它对用户说
++   *   「磁盘上找不到任何新生成的文件，执行员还没真正动手」。**文件就在盘上。**
++   *
++   * ★ 为什么是"可重复调用"而不是一次性的（第一版就是一次性，实测被自己坑了）：
++   *   收尾轮会出现**多次**（模型先说一段话不出工具，再继续干）。第一版在 31.1 秒那次就置了
++   *   `done=true` 并扫出 0 份（那时文件还没生成），之后整整 50 秒再也不看盘 ⇒ 终态 deliverables 仍是 0。
++   *   现在改成：每次收尾轮都补、甲验收前再补一次，只在 `deliverables` 非空后自然短路。
++   *
++   * 判据与验收侧**同一份**（`discoverArtifactsForConcludeCore` ③：扩展名走本工作流 buildExts、
++   *   时间窗走本任务 startedAt、非空、可解析），不在这里另立标准；只看盘上变了什么，不看模型说了什么。
++   * 边界：只补账，不标 build、不做 custody（那两条各有自己的证据链，这里不冒充）。
++   *
++   * @param {string} where 调用点（只进 trace，用于事后复核"补账是哪个时机补上的"）
++   * @returns {string[]} 本次补进去的路径（空数组 = 没补到东西）
++   */
++  const topUpDeliverablesFromDisk = (where) => {
++    if (deliverables.length) return [];
++    if (!(Number(taskEntry.toolCalls) || 0)) return [];   // 纯问答任务不补：没动过手就不该冒出成果卡
++    const exts = (wfSel && wfSel.entry && Array.isArray(wfSel.entry.buildExts)) ? wfSel.entry.buildExts : [];
++    let disc = null;
++    try {
++      disc = discoverArtifactsForConcludeCore({
++        runArtifacts: [],
++        taskId,
++        workspace: AGENT_WORKSPACE,
++        startedAt: Number(taskEntry.startedAt) || 0,
++        extOk: (p) => { const e = workflowRunner.extOf(p); return !!e && exts.indexOf(e) >= 0; },
++        hasExts: exts.length > 0,
++        extLabel: exts.join('/') || '未声明',
++        // 台账要的是"这次产出了哪几份"，验收那条路才是"认领哪一份"（默认 false 不变）
++        scanAll: true,
++      });
++    } catch (_e) {
++      try { taskTrace.record(taskId, 'deliverables/disk-evidence', { where, error: clip(String((_e && _e.message) || _e), 160) }); } catch { /* 旁路 */ }
++      return [];
++    }
++    const added = [];
++    for (const p of ((disc && disc.paths) || []).slice(0, 10)) {
++      if (deliverables.some((d) => d && d.path === p)) continue;
++      deliverables.push({ name: cleanName(path.basename(p)), path: p });
++      added.push(p);
++    }
++    try {
++      taskTrace.record(taskId, 'deliverables/disk-evidence', {
++        where,
++        added,
++        source: (disc && disc.source) || '',
++        exts: exts.length,
++        rejected: ((disc && disc.rejected) || []).length,
++        why: clip(String((disc && disc.why) || ''), 160),
++      });
++    } catch { /* 旁路 */ }
++    return added;
++  };
+   /**
+    * 成果卡最终下发口径（2026-10-21）：卡里只放**真交付物**。
+    * 兜底铁律：过滤后为空数组 ⇒ 退回原数组。
+@@ -11051,6 +11153,13 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：
+       try {
+       if (toolCalls.length === 0) {
+ 
++        // 【磁盘证据补账】模型要收尾了、而账本里一份产物都没有 ⇒ 先核磁盘，别急着信"没产出"。
++        // 头注与边界见 topUpDeliverablesFromDisk()。每次收尾轮都会走一遍（可重复，非一次性）。
++        if (!deliverables.length) {
++          const _added = topUpDeliverablesFromDisk('wrapup');
++          if (_added.length) sendPhase('building', '核对磁盘上的成果', Math.max(lastProgress, 30));
++        }
++
+         // 【截断收尾闸门】最高优先级信号：本轮**没有任何工具调用**，但上游明确说输出是被长度上限掐断的
+         // （finish_reason='length'）⇒ 这就不是"最终回答"，而是"话说到一半没说完"/「写到一半 token 用完」。
+         // 此前这一层**把 turnFinishReason 完全丢掉了**：半截回答会被当成完整结论收尾，
+@@ -11852,6 +11961,11 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：
+         // 失败一律 null（增益不是门禁），此时退回原生 buildAuditReport / 终态话术。
+         if (!isInternalRun) {
+           try {
++            // 【磁盘证据补账 · 甲验收前最后一道】收尾轮可能多次进入、也可能因为轮数轴/预算轴
++            //   直接跳出循环而一次都没进。甲验收的【实际产物路径】是从 `deliverables` 拼的，
++            //   它是空的 ⇒ 甲只能照着"无产物"说话 ⇒ 用户听到"磁盘上找不到任何新生成的文件"。
++            //   这里再补一次（幂等），保证喂给甲的证据里是**盘上真实存在的东西**。
++            if (!deliverables.length) topUpDeliverablesFromDisk('pre-verify');
+             // 产物清单可能漏掉"写了但被产物断言闸拦下"的文件（file-write 实际成功、却没进 deliverables）。
+             // 甲验收必须看磁盘实物，所以把 trace 里本轮所有 file-write 路径也补进探针候选。
+             const commArtifacts = (deliverables || []).slice();
