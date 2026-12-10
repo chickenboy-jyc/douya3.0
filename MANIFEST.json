@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-10T12:48:33.268Z",
+  "generatedAt": "2026-12-10T13:01:58.107Z",
   "app": "douya-claw",
   "note": "sha256 为补丁文件内容哈希；verify-installed.mjs 用它比对生效环境，任何不一致都说明发生漂移。appVersion 用于发现「软件被自动更新过」——升级会整体替换 app.asar，补丁必然丢失。",
   "entries": [
@@ -11,8 +11,8 @@
         "kind": "asar",
         "inner": "src/main/backend.js"
       },
-      "sha256": "55c9025478616fdf5527f5ff26ccb75e3f72e46b265c5c8c8e481a21104e884a",
-      "bytes": 1088119,
+      "sha256": "1fc64b2d99f2d31e04c82328d4b3943f990b2f705b93f9e3b2a0e5210b382216",
+      "bytes": 1089211,
       "baseline": {
         "sha256": "ac8ca6d73898858ae5dbe9ef51931da8206d4a1f2b14aff9a6cd7076e6a4eeed",
         "bytes": 1058031
