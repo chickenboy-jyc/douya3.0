@@ -1,8 +1,21 @@
-# 豆芽双 Agent 补丁包
+# 豆芽补丁包（GitHub 为唯一基准）
 
-针对本机豆芽（douya-claw）的四处改动，用于重装/自动更新后快速恢复。
+本仓库是本机豆芽（douya-claw 0.21.47）改动的**唯一真源**。
+规矩只有一条：**先对 GitHub，再改本机**。本机与这里不一致，就是漂移，先对齐再动手。
+
+## 为什么要有这个仓库
+
+不是备份，是**防漂移锚点**。人（和 AI）改东西最大的风险不是改错，而是：
+- 改完忘了改过什么
+- 重装/自动更新后被覆盖，还以为已经生效
+- 凭记忆"复述"改动，越说越走样
+
+所以这里的每个补丁文件都记了 sha256（`MANIFEST.json`），
+核验脚本**只比字节，不看描述**。
 
 ## 改了什么
+
+### 第一轮（12-10 白天）· 双 Agent 纪律 + 可观测
 
 | 文件 | 改动 | 标记 |
 |---|---|---|
@@ -11,42 +24,89 @@
 | `dist/renderer/index.html` | 右下角注入「链路回放」入口按钮（不动 React bundle） | `douya-trace-entry` |
 | `dist/renderer/trace-replay.html` | 新增独立回放页（纯 HTML，复用豆芽主题） | `/api/trace/replay` |
 
+### 第二轮（12-10 傍晚）· "给办公室笨蛋用"的四条红线
+
+| 文件 | 改动 | 证据 |
+|---|---|---|
+| `src/main/backend.js` · `/api/llm/test` | ① 预算 `max_tokens: 8 → 800` ② 显式 `reasoning_effort: 'none'` ③ 网关不认该参数时（400）自动去掉重试 ④ 连通但正文为空 ⇒ 返回 `ok:false` + 人话（"不是你填错 Key"）⑤ 异常按错误码翻人话（ENOTFOUND / ECONNREFUSED / 超时 / 证书），每条带"你现在该做什么" | 同一请求连打 8 次：**6/8 次 content 空、reasoning=8、finish=length**；前端原样显示「✓ 模型连接成功（35ms）· 返回「」」 |
+| `resources/skills/file-write/run.js` | ① `.csv/.tsv` 写入时加 UTF-8 BOM（overwrite 且内容无 BOM 时）② 越界判定 `startsWith` → `path.relative` | 真机产物 75 字节无 BOM，按 GBK 解码为 `浜嬮」,鏃堕暱(灏忔椂)`；旧越界逻辑对 `../wtest2/evil.txt` 判定 **true 放行**（对照实验） |
+
+完整 diff 在 `diffs/`，可直接 `git apply --check` 审视，不用信我的文字。
+
 ## 怎么用
 
-**前置**：Node.js + `npx --no-install asar` 可用（本机路径 `C:/Users/kjmm-26050601/.workbuddy/binaries/node/versions/22.23.4-6/node`）。
+**前置**：Node.js + `npx --no-install asar` 可用；豆芽主程序**必须关闭**（否则 asar 被占用）。
 
 ```bash
-# 应用补丁（自动探测 app.asar 位置）
+# 1. 先核验：本机现在和 GitHub 一致吗？
+node verify-installed.mjs
+
+# 2. 不一致就对齐（自动备份 + 逐文件比哈希 + 失败回滚）
 node apply-patch.mjs
 
-# 或指定路径
-node apply-patch.mjs --asar "C:/Users/kjmm-26050601/AppData/Local/Programs/douya-claw/resources/app.asar"
+# 3. 再核验一次，应 5/5 OK
+node verify-installed.mjs
 
-# 回滚（列出可用备份）
-node rollback.mjs
-# 回滚到指定备份
-node rollback.mjs "C:/.../app.asar.bak-20261210-1515-replay"
+# 回滚
+node rollback.mjs            # 列出可用备份
+node rollback.mjs <备份文件>
 ```
 
-应用脚本做了六步：备份 → 解包 → 覆盖 4 个文件 → 重打包 → 回读校验标记 → 替换生效包。**任一步失败自动回滚**，不留半截包。
+### verify-installed.mjs 输出长这样
 
-前置条件：豆芽主程序处于**关闭**状态（否则文件被占用，替换失败）。
+```
+文件                状态     期望             实际             位置
+backend            OK       e5f884a34d54e2f6 e5f884a34d54e2f6 app.asar:src/main/backend.js
+skill-file-write   OK       fe6caae16af53c87 fe6caae16af53c87 .../resources/skills/file-write/run.js
+结论：5 个文件全部一致，本机 = GitHub 基准，无漂移。
+```
+
+退出码 `0` = 一致，`1` = 漂移，`2` = 找不到安装目录。
+**这个脚本做过反向验证**：往文件末尾加 1 个空格 → 立刻报 `DRIFT`、退出码 1；恢复 → 全绿。不是恒绿摆设。
+
+## 防漂移工作流（每次改豆芽都走这个）
+
+1. `node verify-installed.mjs` —— 必须全绿才动手。红了说明上次改完没同步，先查清。
+2. 改本机源码（`.asar-work/full/src/main/*`）。
+3. 同步进 `patches/`，重算 `MANIFEST.json`，跑 `node apply-patch.mjs`。
+4. `node verify-installed.mjs` 全绿。
+5. 更新 `CHANGELOG.md`，push 到 GitHub。
+6. 下一轮回到第 1 步。
+
+## 漂移的头号来源：软件自己的更新
+
+`src/main/updater.js` 里是 `autoUpdater.autoDownload = false` + `quitAndInstall(true, true)`。
+意思很明确：**不会偷偷下载，但只要你点了「立即更新」，整个 app.asar 会被替换掉，这里所有补丁全丢。**
+
+`verify-installed.mjs` 因此加了版本闸：
+
+```
+版本    : 0.21.67  (= 基准版本)          ← 正常
+版本    : 0.21.70  ⚠ 基准是 0.21.67 —— 软件被升级过，补丁大概率已被覆盖
+```
+
+**升级之后标准动作**：`node verify-installed.mjs` → 红了就 `node apply-patch.mjs` → 再 verify。
+补丁文件与新版源码的冲突如果撞上了，`apply-patch` 会在哈希不符那步直接停手回滚，不会打出半截包 —— 这时要人工看 diff 重新对齐，把 `MANIFEST.appVersion` 改成新版本号。
+
+`resources/skills/**` 在 asar 外面，升级不一定覆盖它，但**不能假设**——所以 verify 把技能文件也算进比对范围。
 
 ## 验证
 
-- `node --check` 语法检查通过
-- 新包 13221 个文件（原包 13220，多 1 个 = 回放页）；逐文件比对相对原包恰好只有 4 处变化
-- 用**包内代码**回放真实 trace：39 轮 / 10 条线索 / token 数吻合
-- 用 Edge 无头浏览器 + 真 trace 数据验证回放页渲染：任务列表、决策链 39 轮、token 上屏、线索渲染全 PASS
-- 生效包 sha256[:16] `77d19dd4ecb1843e`
+- 所有 `.js` 过 `node --check`；`taskTrace.js` / `backend.js` 打回包里后**逐字节等于源文件**（`cmp` 验证）
+- 补丁清单 13221 个文件（原包 13220 + 回放页），`asar list` 逐行 diff 无其它差异
+- 回放能力用**包内代码**跑真实 trace：39 轮 / 10 条线索 / token 数吻合
+- 回放页用 Edge 无头 + CDP 验证渲染：任务列表、39 轮决策链、token 上屏全 PASS
+- `/api/llm/test` 四条路径实测：正常（6/6 有内容）· 空回复（假网关造场景，人话正确）· 401（分支未破）· 网络错误（`ECONNREFUSED` / `ENOTFOUND` 均出中文指引）
+- csv BOM 端到端：重跑同一任务 → 89 字节、`EF BB BF`、中文完整、桌面副本也带 BOM
+- `file-write` 越界单测 5 种路径：正常写入 ✓、`../` 拒 ✓、前缀绕过拒 ✓、绝对路径拒 ✓、子目录 ✓，且磁盘确认越界文件**未创建**
 
-## 边界（重要）
+## 边界（别装看不见）
 
-这套补丁**只解决可观测性和部分纪律**，不解决架构级问题。详见 `VERIFICATION.md`。三句话：
-
-1. 甲（qwen3.7-max）失败是「增益不是门禁」，会静默回退老链路——补丁没改这条（改了会牺牲可用性）。
-2. 验收是「甲拿自己写的契约比对交付」，闭环自证——补丁没改这条。
-3. 甲的 token 调用**根本没记账**（`roleAgents.js:86-89` 丢弃 `j.usage`）——所以账面 71.7M 是被低估的。
+1. **模型绕开 `file-write` 自己写 CSV 时仍无 BOM** —— 修的是工具层，不是模型行为。
+2. **验收层没有"用户能不能打开"这个维度** —— 甲只核"文件在、内容对"，所以这类问题只能靠工具层兜，不能指望验收发现。
+3. 甲（qwen3.7-max）失败是「增益不是门禁」，会静默回退老链路——补丁没改这条（改了会牺牲可用性）。
+4. 验收是「甲拿自己写的契约比对交付」，闭环自证——补丁没改这条。
+5. 甲的 token 调用**根本没记账**（`roleAgents.js:86-89` 丢弃 `j.usage`）——账面 71.7M 是被低估的。
 
 回放页是**只读**的：它让事后能看清，不让事中少错。
 
