@@ -3794,13 +3794,17 @@ async function handleChat(req, res, cfg, skills) {
     return;
   }
 
-  // ★ 2026-12-10【上游报错被原样透传成"假 SSE"⇒ 界面全空白】
+  // ★ 2026-12-10【上游报错被原样透传成"假 SSE"⇒ 用户看到的是「模型没有返回任何内容」】
   //   实测（真实网关 + 无效 Key）：
   //     HTTP/1.1 200 OK + Content-Type: text/event-stream
   //     正文却是 {"error":{"message":"Authentication Fails, Your api key: ****q9vg is invalid"}}
   //   渲染层按 `startsWith("data:")` 分帧，这行不以 data: 开头 ⇒ 整行被丢弃 ⇒
-  //   用户看到的是**彻底空白**，既不知道 Key 错了，也不知道该怎么办。
-  //   这比报英文更糟：报英文至少说明"出事了"，空白只会让人以为软件卡了。
+  //   一轮读完 Ir/Qr/co 全空 ⇒ 命中渲染层兜底分支
+  //     `!Qr&&!co&&ci(Ia({message:"模型没有返回任何内容（这不是完成，是失败了）"}))`
+  //   ⇒ 用户看到「模型没有返回任何内容」，**责任被推给模型**：他会去换模型、去重试，
+  //     而真因是 Key 错了。方向从第一步就错，越试越远。
+  //   ⚠️ 早前我把这里写成"界面彻底空白"，那是按「没有 error 帧就没有输出」推的，
+  //     没读兜底分支 —— 已按实测改正。结论「必须自己翻译成人话帧」不变，理由更准。
   if (!upstream.ok) {
     let _detail = '';
     try { _detail = (await upstream.text() || '').slice(0, 300); } catch { /* ignore */ }
@@ -3937,6 +3941,12 @@ function netErrAdvice(codeRaw, status) {
   if (code === 'ECONNREFUSED') {
     return { why: '地址能通，但对方没有开这个服务', todo: '确认地址后面的端口号对不对，或找技术同事确认服务是否在运行' };
   }
+  // 连接已经建立、数据都开始传了，然后对面把 socket 关掉：UND_ERR_SOCKET / EPIPE。
+  // 这跟「本地连不上」是两回事 —— 说成「网络不通」会让人去插网线，查一晚上也查不出，
+  // 而真因在对面（网关重启、模型进程崩、代理超时切断）。必须分开说，且明确「不是你的网」。
+  if (code === 'UND_ERR_SOCKET' || code === 'EPIPE') {
+    return { why: '对面把连接掐断了（不是你这边断网）', todo: '重试一次；如果每次都停在同一个地方，把那句「技术细节」转给技术同事' };
+  }
   if (code === 'ECONNRESET' || code === 'ETIMEDOUT' || code === 'UND_ERR_CONNECT_TIMEOUT') {
     return { why: '连接被中途掐断或超时', todo: '重试一次；反复出现就找技术同事' };
   }
@@ -3956,7 +3966,7 @@ function humanizeUpstreamText(raw, headOverride) {
   const m = /HTTP\s*(\d{3})/i.exec(s);
   const status = m ? Number(m[1]) : 0;
   // Node 的 error.code 有时被拼进 message（fetch failed 的 cause.code 才是真因），尽力捞一个
-  const cm = /\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|CERT_[A-Z_]+)\b/.exec(s);
+  const cm = /\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET|EPIPE|CERT_[A-Z_]+)\b/.exec(s);
   const { why, todo } = netErrAdvice(cm ? cm[1] : s, status);
   const isDsh = /dsh/i.test(s);
   // 有 HTTP 码说明「连上了但不通」，还说「连不上」就是自相矛盾：
