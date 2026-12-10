@@ -1,9 +1,12 @@
 # 豆芽双 Agent 架构 —— Token 消耗与边界验证报告
 
 验证日期：2026-12-10
-验证对象：本机生效包 `app.asar`（sha256[:16] `77d19dd4ecb1843e`）
+验证对象：本机生效包 `app.asar`（本报告首版对应 sha256[:16] `77d19dd4ecb1843e`；第二轮红线修复后为 `25db5888d867127f`）
 数据来源：`AppData/Roaming/douya-claw/token-usage.json` + `traces/*.jsonl`（130 个真实任务） + 包内源码逐行核对
 原则：只认磁盘实物与运行时读数，不采信任何自述。
+
+> 本文件记录的是**第一轮**（双 Agent 纪律 + 可观测）之后的 token 与边界实测。
+> **第二轮**（「测试连接」假成功、`fetch failed` 甩英文、CSV 无 BOM 乱码、写文件越界判定失效）的改动与证据见 `CHANGELOG.md`。
 
 ---
 
