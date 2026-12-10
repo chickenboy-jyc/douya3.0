@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>执行链路回放 · 豆芽CLAW</title>
+<style>
+  :root {
+    --bg-window: #f5f5f7; --bg-panel: #fff; --bg-elevated: #f2f3f5;
+    --border: rgba(0,0,0,.1); --border-strong: rgba(0,0,0,.16);
+    --text: #1d1d1f; --text-dim: #6e6e73; --text-faint: #8e8e93;
+    --accent: #30d158; --accent-soft: rgba(48,209,88,.12);
+    --red: #ff453a; --red-soft: rgba(255,69,58,.1);
+    --amber: #ff9f0a; --amber-soft: rgba(255,159,10,.12);
+    --radius: 12px; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  html[data-theme="dark"] {
+    --bg-window: #171a18; --bg-panel: #232724; --bg-elevated: #2a2f2c;
+    --border: rgba(255,255,255,.1); --border-strong: rgba(255,255,255,.2);
+    --text: #f2f5f3; --text-dim: #9ba8a1; --text-faint: #7e8c85;
+    --accent: #3cc47c; --accent-soft: rgba(60,196,124,.14);
+    --red-soft: rgba(255,69,58,.16); --amber-soft: rgba(255,159,10,.16);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg-window); color: var(--text);
+    font: 13px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px; padding: 12px 18px;
+    background: var(--bg-panel); border-bottom: 1px solid var(--border); flex: 0 0 auto;
+  }
+  header h1 { font-size: 15px; margin: 0; font-weight: 600; letter-spacing: .2px; }
+  header .sub { color: var(--text-dim); font-size: 11px; }
+  header .spacer { flex: 1; }
+  button, select {
+    font: inherit; color: var(--text); background: var(--bg-panel);
+    border: 1px solid var(--border-strong); border-radius: 8px; padding: 6px 12px; cursor: pointer;
+  }
+  button:hover { background: var(--bg-elevated); }
+  button.primary { background: var(--accent); color: #fff; border-color: transparent; font-weight: 600; }
+  button.primary:hover { filter: brightness(.94); }
+  .layout { display: flex; flex: 1; min-height: 0; }
+  aside {
+    width: 320px; flex: 0 0 320px; border-right: 1px solid var(--border);
+    background: var(--bg-panel); display: flex; flex-direction: column; min-height: 0;
+  }
+  .aside-title { padding: 12px 14px 8px; font-size: 11px; color: var(--text-faint); text-transform: uppercase; letter-spacing: .8px; }
+  #taskList { flex: 1; overflow: auto; padding: 0 8px 12px; }
+  .task {
+    padding: 10px 10px; border-radius: 10px; cursor: pointer; margin-bottom: 4px;
+    border: 1px solid transparent;
+  }
+  .task:hover { background: var(--bg-elevated); }
+  .task.active { background: var(--accent-soft); border-color: var(--accent); }
+  .task .goal {
+    font-size: 12px; line-height: 1.4; color: var(--text);
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .task .meta { font-size: 10px; color: var(--text-faint); margin-top: 5px; font-family: var(--mono); }
+  main { flex: 1; overflow: auto; padding: 18px 22px 60px; min-width: 0; }
+  .empty { color: var(--text-dim); text-align: center; padding: 80px 20px; }
+  .summary {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-bottom: 16px;
+  }
+  .stat { background: var(--bg-panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; }
+  .stat .k { font-size: 10px; color: var(--text-faint); text-transform: uppercase; letter-spacing: .5px; }
+  .stat .v { font-size: 19px; font-weight: 600; margin-top: 3px; font-family: var(--mono); }
+  .stat.bad .v { color: var(--red); }
+  .goal-box { background: var(--bg-panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; margin-bottom: 16px; }
+  .goal-box .label { font-size: 10px; color: var(--text-faint); text-transform: uppercase; letter-spacing: .6px; margin-bottom: 6px; }
+  .goal-box .text { white-space: pre-wrap; word-break: break-word; font-size: 13px; }
+  .section-title { font-size: 12px; font-weight: 600; margin: 20px 0 10px; display: flex; align-items: center; gap: 8px; }
+  .section-title .n { color: var(--text-faint); font-weight: 400; }
+  .clue {
+    background: var(--bg-panel); border: 1px solid var(--border); border-left: 3px solid var(--border-strong);
+    border-radius: 8px; padding: 9px 12px; margin-bottom: 6px; cursor: pointer; font-size: 12px;
+  }
+  .clue:hover { background: var(--bg-elevated); }
+  .clue.high { border-left-color: var(--red); background: var(--red-soft); }
+  .clue.mid { border-left-color: var(--amber); background: var(--amber-soft); }
+  .clue .tag { font-family: var(--mono); font-size: 10px; color: var(--text-dim); margin-right: 8px; }
+  .clue .hint { word-break: break-word; }
+  .round {
+    background: var(--bg-panel); border: 1px solid var(--border); border-radius: var(--radius);
+    margin-bottom: 10px; overflow: hidden;
+  }
+  .round-head {
+    display: flex; align-items: center; gap: 10px; padding: 10px 14px; cursor: pointer; user-select: none;
+  }
+  .round-head:hover { background: var(--bg-elevated); }
+  .round-head .turn { font-family: var(--mono); font-weight: 600; font-size: 12px; }
+  .round-head .badge { font-size: 10px; padding: 2px 7px; border-radius: 20px; background: var(--bg-elevated); color: var(--text-dim); }
+  .round-head .badge.bad { background: var(--red-soft); color: var(--red); }
+  .round-head .tok { margin-left: auto; font-family: var(--mono); font-size: 11px; color: var(--text-dim); }
+  .round-body { padding: 0 14px 14px; display: none; }
+  .round.open .round-body { display: block; }
+  .block { margin-top: 12px; }
+  .block .lbl { font-size: 10px; color: var(--text-faint); text-transform: uppercase; letter-spacing: .6px; margin-bottom: 4px; }
+  .block .val {
+    background: var(--bg-elevated); border-radius: 8px; padding: 9px 11px;
+    font-size: 12px; white-space: pre-wrap; word-break: break-word; max-height: 200px; overflow: auto;
+  }
+  .call { border: 1px solid var(--border); border-radius: 8px; margin-top: 8px; overflow: hidden; }
+  .call .ch { display: flex; align-items: center; gap: 8px; padding: 7px 10px; background: var(--bg-elevated); font-size: 11px; }
+  .call .ch .nm { font-family: var(--mono); font-weight: 600; }
+  .call .ch .ok { color: var(--accent); font-weight: 600; }
+  .call .ch .no { color: var(--red); font-weight: 600; }
+  .call .ch .by { margin-left: auto; color: var(--text-faint); font-family: var(--mono); font-size: 10px; }
+  .call .cb { padding: 8px 10px; }
+  .call .cb pre {
+    margin: 4px 0 0; font-family: var(--mono); font-size: 11px; line-height: 1.5;
+    white-space: pre-wrap; word-break: break-all; color: var(--text-dim);
+  }
+  .call .cb .k { font-size: 10px; color: var(--text-faint); text-transform: uppercase; letter-spacing: .5px; }
+  .gate { border-left: 3px solid var(--amber); background: var(--amber-soft); padding: 7px 10px; border-radius: 6px; margin-top: 6px; font-size: 11px; word-break: break-word; }
+  .gate b { color: var(--amber); }
+  #status { color: var(--text-dim); font-size: 11px; }
+  .err { color: var(--red); }
+</style>
+</head>
+<body>
+<header>
+  <h1>执行链路回放</h1>
+  <span class="sub">豆芽CLAW · 从最终回答倒推中间步骤</span>
+  <span class="spacer"></span>
+  <span id="status"></span>
+  <button id="refresh">刷新列表</button>
+  <button id="theme">切换主题</button>
+</header>
+<div class="layout">
+  <aside>
+    <div class="aside-title">任务（最近 30 条）</div>
+    <div id="taskList"></div>
+  </aside>
+  <main id="main">
+    <div class="empty">← 左侧选一个任务，回拉它的完整决策链</div>
+  </main>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var PORTS = [10119];
+  try { var p = parseInt(location.port, 10); if (p && PORTS.indexOf(p) < 0) PORTS.push(p); } catch (e) {}
+  var base = '';
+  var taskListEl = document.getElementById('taskList');
+  var mainEl = document.getElementById('main');
+  var statusEl = document.getElementById('status');
+  var activeId = '';
+  var current = null;
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function setStatus(t, bad) { statusEl.textContent = t || ''; statusEl.className = bad ? 'err' : ''; }
+
+  // 逐个端口探测 /api/health，找到后端就用它。避开代理（Electron 直连本机）。
+  async function detect() {
+    for (var i = 0; i < PORTS.length; i++) {
+      var origin = 'http://127.0.0.1:' + PORTS[i];
+      try {
+        var ctl = new AbortController();
+        var timer = setTimeout(function () { ctl.abort(); }, 2000);
+        var r = await fetch(origin + '/api/health', { signal: ctl.signal, cache: 'no-store' });
+        clearTimeout(timer);
+        if (r.ok) { base = origin; return true; }
+      } catch (e) { /* 下一个端口 */ }
+    }
+    return false;
+  }
+  async function api(path) {
+    var r = await fetch(base + path, { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }
+
+  function fmtTime(ts) {
+    try { return new Date(ts).toLocaleString('zh-CN', { hour12: false }); } catch (e) { return '-'; }
+  }
+  function fmtKB(b) { return (Number(b) / 1024).toFixed(0) + ' KB'; }
+
+  async function loadTasks() {
+    setStatus('加载任务…');
+    try {
+      var d = await api('/api/trace/list?limit=30');
+      var tasks = d.tasks || [];
+      taskListEl.innerHTML = '';
+      if (!tasks.length) {
+        taskListEl.innerHTML = '<div class="empty" style="padding:30px 10px">没有 trace 文件</div>';
+        setStatus('0 个任务');
+        return;
+      }
+      tasks.forEach(function (t) {
+        var el = document.createElement('div');
+        el.className = 'task' + (t.taskId === activeId ? ' active' : '');
+        el.dataset.id = t.taskId;
+        el.innerHTML = '<div class="goal">' + esc(t.taskId) + '</div>' +
+          '<div class="meta">' + fmtTime(t.mtime) + ' · ' + fmtKB(t.bytes) + '</div>';
+        el.onclick = function () { loadReplay(t.taskId); };
+        taskListEl.appendChild(el);
+      });
+      setStatus(tasks.length + ' 个任务');
+    } catch (e) {
+      setStatus('任务列表失败：' + e.message, true);
+    }
+  }
+
+  async function loadReplay(id) {
+    activeId = id;
+    Array.prototype.forEach.call(taskListEl.children, function (c) {
+      c.className = 'task' + (c.dataset.id === id ? ' active' : '');
+    });
+    setStatus('回放中…');
+    try {
+      var d = await api('/api/trace/replay?taskId=' + encodeURIComponent(id));
+      current = d;
+      render(d);
+      setStatus('seq ' + d.eventCount + ' 条事件');
+    } catch (e) {
+      mainEl.innerHTML = '<div class="empty err">回放失败：' + esc(e.message) + '</div>';
+      setStatus('回放失败', true);
+    }
+  }
+
+  function render(d) {
+    var s = d.summary, m = d.meta;
+    var html = '';
+    html += '<div class="summary">' +
+      '<div class="stat"><div class="k">终态</div><div class="v" style="font-size:15px">' + esc((s.terminal && s.terminal.state) || '-') + '</div></div>' +
+      '<div class="stat"><div class="k">轮次 / LLM</div><div class="v">' + s.turns + ' / ' + s.llmCalls + '</div></div>' +
+      '<div class="stat' + (s.failedTools ? ' bad' : '') + '"><div class="k">工具调用（失败）</div><div class="v">' + s.toolCalls + ' (' + s.failedTools + ')</div></div>' +
+      '<div class="stat' + (s.gates ? ' bad' : '') + '"><div class="k">闸门拦截</div><div class="v">' + s.gates + '</div></div>' +
+      '<div class="stat bad"><div class="k">Token 消耗</div><div class="v">' + Number(s.tokens.total).toLocaleString() + '</div></div>' +
+      '<div class="stat"><div class="k">耗时</div><div class="v" style="font-size:15px">' + (m.durationMs / 1000).toFixed(1) + ' s</div></div>' +
+      '</div>';
+    html += '<div class="goal-box"><div class="label">原始需求 · ' + esc(m.model || '') + ' · ' + esc(m.sessionId || '-') + '</div>' +
+      '<div class="text">' + esc(m.goal || '(未记录)') + '</div></div>';
+
+    html += '<div class="section-title">线索 <span class="n">hint · 结论请自己下 · 点击跳到该轮</span></div>';
+    if (!d.clues.length) html += '<div class="empty" style="padding:16px">没有抓到线索</div>';
+    d.clues.forEach(function (c) {
+      html += '<div class="clue ' + esc(c.level) + '" data-seq="' + c.seq + '" data-turn="' + c.turn + '">' +
+        '<span class="tag">' + esc(c.level) + ' · seq' + c.seq + ' · turn' + c.turn + '</span>' +
+        '<span class="hint">' + esc(c.type) + '：' + esc(c.hint) + '</span></div>';
+    });
+
+    html += '<div class="section-title">决策链 <span class="n">' + d.rounds.length + ' 轮 · 点每轮展开思考/参数/返回/校验</span></div>';
+    d.rounds.forEach(function (r) {
+      var bad = (r.gates && r.gates.length) || (r.callResults || []).some(function (c) { return c.ok === false; });
+      html += '<div class="round" id="round-' + r.turn + '">';
+      html += '<div class="round-head"><span class="turn">Turn ' + r.turn + '</span>' +
+        '<span class="badge' + (bad ? ' bad' : '') + '">seq ' + r.seqStart + '→' + r.seqEnd + '</span>' +
+        (r.tokens ? '<span class="tok">' + Number(r.tokens.total).toLocaleString() + ' tok</span>' : '') + '</div>';
+      html += '<div class="round-body">';
+      if (r.resp && r.resp.contentHead) {
+        html += '<div class="block"><div class="lbl">思考 / 计划</div><div class="val">' + esc(r.resp.contentHead) + '</div></div>';
+      }
+      if (r.req && r.req.toolNames && r.req.toolNames.length) {
+        html += '<div class="block"><div class="lbl">本轮可用工具</div><div class="val" style="max-height:70px">' + esc(r.req.toolNames.join(', ')) + '</div></div>';
+      }
+      var calls = r.callResults || [];
+      if (calls.length) {
+        html += '<div class="block"><div class="lbl">工具调用 · 参数 → 返回 · 校验</div>';
+        calls.forEach(function (c) {
+          html += '<div class="call"><div class="ch"><span class="nm">' + esc(c.name) + '</span>' +
+            '<span class="' + (c.ok === false ? 'no' : (c.ok ? 'ok' : '')) + '">' +
+            (c.ok === false ? '失败 ' + esc(c.failKind || '') : (c.ok ? 'OK' : '无返回')) + '</span>' +
+            '<span class="by">seq' + c.matchedSeq + ' · ' + esc(c.matchedBy) + '</span></div><div class="cb">' +
+            '<div class="k">入参</div><pre>' + esc(c.argsHead) + '</pre>' +
+            (c.resultHead ? '<div class="k" style="margin-top:6px">返回（' + c.resultLen + ' 字符）</div><pre>' + esc(c.resultHead) + '</pre>' : '') +
+            '</div></div>';
+        });
+        html += '</div>';
+      }
+      (r.gates || []).forEach(function (g) {
+        html += '<div class="gate"><b>闸门 ' + esc(g.gate) + '</b> 拦下 → ' + esc(g.target || '') + ' <span style="color:var(--text-faint)">[seq' + g.seq + ']</span></div>';
+      });
+      if (r.resp && r.resp.finishReason) {
+        html += '<div class="block"><div class="lbl">收口</div><div class="val" style="max-height:none">finishReason = ' + esc(r.resp.finishReason) + '</div></div>';
+      }
+      html += '</div></div>';
+    });
+
+    mainEl.innerHTML = html;
+
+    // 事件绑定：轮次展开/折叠
+    Array.prototype.forEach.call(mainEl.querySelectorAll('.round-head'), function (h) {
+      h.onclick = function () { h.parentNode.classList.toggle('open'); };
+    });
+    // 线索点击 → 展开并滚到对应轮
+    Array.prototype.forEach.call(mainEl.querySelectorAll('.clue'), function (c) {
+      c.onclick = function () {
+        var t = c.dataset.turn;
+        var node = document.getElementById('round-' + t);
+        if (!node) return;
+        node.classList.add('open');
+        node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      };
+    });
+    // 默认展开有线索的轮
+    var seen = {};
+    d.clues.forEach(function (c) { seen[c.turn] = 1; });
+    Object.keys(seen).forEach(function (t) {
+      var node = document.getElementById('round-' + t);
+      if (node) node.classList.add('open');
+    });
+  }
+
+  document.getElementById('refresh').onclick = function () { loadTasks(); };
+  document.getElementById('theme').onclick = function () {
+    var cur = document.documentElement.getAttribute('data-theme');
+    var next = cur === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    try { localStorage.setItem('douya-theme', next); } catch (e) {}
+  };
+  try {
+    var t = localStorage.getItem('douya-theme');
+    document.documentElement.setAttribute('data-theme', t === 'dark' ? 'dark' : 'light');
+  } catch (e) { document.documentElement.setAttribute('data-theme', 'light'); }
+
+  (async function () {
+    var ok = await detect();
+    if (!ok) {
+      setStatus('后端未连接（试过 ' + PORTS.join(', ') + '）', true);
+      mainEl.innerHTML = '<div class="empty err">连不上豆芽后端。请确认豆芽主程序正在运行。</div>';
+      return;
+    }
+    await loadTasks();
+  })();
+})();
+</script>
+</body>
+</html>
