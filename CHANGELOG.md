@@ -5,6 +5,74 @@
 
 ---
 
+## 2026-12-10 · 再补登：主聊天还有 5 处"不说人话"，其中一处是**彻底空白**
+
+上一轮补了 `/api/chat` 末尾流开始后的三种失败。这一轮扫描剩下所有会推到界面的错误文案，
+又挖出 handleChat 自己开头/中段的 5 条路径，其中第 ⑤ 条比"报英文"严重得多。
+
+### 缺陷清单（全部实测，不是读代码猜的）
+
+| # | 位置 | 改前 | 用户实际看到 |
+|---|---|---|---|
+| ① | `handleChat` 请求体解析失败 | `400 + {error:'invalid json'}` | `{"error":"invalid json"}` |
+| ② | tiger 引擎异常 | `500 + 'tiger engine failed: …'` | `{"error":"tiger engine failed: …"}` |
+| ③ | dsh 引擎异常 | `500 + 'dsh engine failed: …'` | 同上 |
+| ④ | **没填 API Key** | `400 + {error:'missing apiKey'}` | `{"error":"missing apiKey"}` ← 第一次用的人必然撞上 |
+| ⑤ | **上游返回非 2xx** | 直接 `writeHead(200, SSE)` 后原样透传上游 body | **彻底空白** |
+
+### ⑤ 的实测证据（最严重的一条）
+
+本机真实网关 + 无效 Key，`POST /api/chat` 返回：
+
+```
+HTTP/1.1 200 OK
+Content-Type: text/event-stream        ← 头说自己是 SSE
+                                        （空行）
+{"error":{"message":"Authentication Fails, Your api key: ****q9vg is invalid",...}}
+                                        ← 正文却是上游原始 JSON
+```
+
+渲染层分帧：`const Uu = Sm.trim(); if (!Uu.startsWith("data:")) continue;`
+这行不以 `data:` 开头 ⇒ **整行被 continue 丢弃** ⇒ 界面上一个字都没有。
+
+**根因**：`upstream = await fetch(...)` 之后没有检查 `upstream.ok`，
+直接写 SSE 头然后把上游 body 搬过去。上游 401（Key 错）/ 429（限流）/ 5xx（故障）
+全都变成"点了没反应，也不说为什么"。
+
+**为什么这比报英文更糟**：报英文至少说明"出事了"；空白只会让人以为软件卡了、自己不会用。
+对一个定位「给办公室里的笨蛋用」的产品，这是最不能有的形态。
+
+### 改法
+
+新增 `replyChatError(res, message, detail)`：`200 + data:{"error":"人话"} + data:[DONE]`，
+`headersSent` 时自动跳过 writeHead（②③ 可能已在流中）。5 处全部改走它；⑤ 补 `upstream.ok` 检查。
+
+**改之前核过状态码依赖**（不是事后补的）：生效包里 `status===400` → **0 处**；
+`status===402` → 1 处（许可证事件，不动）；`status===401/403` → 1 处但那是
+`douya-auth-token` 另一个接口。`/api/chat` 两条消费方（渲染层 + 定时任务回环）都不看 400。
+
+### 验证
+
+| 用例 | 改后实测 |
+|---|---|
+| 缺 Key（临时清空 `cfg.apiKey`） | `200 + data:{"error":"还没填 API Key。打开左上角「设置」→「AI 连接」，把 Key 填进去，填完点「测试连接」确认一次，再回来就能聊了。"}` |
+| 非法 JSON 请求体 | `200 + data:{"error":"这次操作发出的请求格式不对（软件内部问题，不是你的操作有问题）…","detail":"invalid json body"}` |
+| 上游 401（真 deepseek + 无效 Key） | `200 + data:{"error":"AI 服务没有正常响应：这次请求被拒绝了（Key 无效、已过期，或没有权限）…（技术细节：LLM HTTP 401 …）","detail":"upstream status 401 Authorization Required"}` |
+| 正常问答（内网网关） | 0s 答出 `36`，无 error 帧 |
+| chat-once 回归 | `{"ok":true,"content":"在线"}` |
+
+**验证时动过用户配置，已复原**：为触发④，临时把 `config.json` 的 `apiKey` 清空
+（先备份两份），测完立刻 `cp` 回去并核对 sha256 一致（`edd92a7c9b4aa73b7a57`），
+`baseURL` / `apiKey`(51 字符) / `model` 三个字段逐一回显确认。
+
+**一次误判，如实留痕**：第一次测④没触发——因为 `payload.apiKey || cfg.apiKey` 会被
+配置里的 Key 兜住，实际打到了真 deepseek 拿了 401。是"没测到"不是"改错了"，
+换成清空配置才摸到那条分支。这也顺带发现了⑤。
+
+**生效包** `patches/backend.js` = `55c9025478616fdf` / 1,088,119B；`verify-installed` 7/7。
+
+---
+
 ## 2026-12-10 · 补登：`/api/chat` 主路径也同样不说人话（第四轮的漏网）
 
 上一轮修的是 `/api/chat-once`（18 个模块助手）和连接器测试 —— **但最常走的 `/api/chat` 一个字没动**。
