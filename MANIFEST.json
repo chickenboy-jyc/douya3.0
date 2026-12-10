@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "generatedAt": "2026-12-10T17:58:00+08:00",
+  "app": "douya-claw",
+  "note": "sha256 为补丁文件内容哈希；verify-installed.mjs 用它比对生效环境，任何不一致都说明发生漂移。appVersion 用于发现「软件被自动更新过」——升级会整体替换 app.asar，补丁必然丢失。",
+  "entries": [
+    {
+      "id": "backend",
+      "patch": "patches/backend.js",
+      "target": {
+        "kind": "asar",
+        "inner": "src/main/backend.js"
+      },
+      "sha256": "e5f884a34d54e2f6fa10bfe958b81092e5385e3de06cb6c0692dbd60d30bd2f3",
+      "bytes": 1063133,
+      "baseline": {
+        "sha256": "ac8ca6d73898858ae5dbe9ef51931da8206d4a1f2b14aff9a6cd7076e6a4eeed",
+        "bytes": 1058031
+      },
+      "added": false
+    },
+    {
+      "id": "taskTrace",
+      "patch": "patches/taskTrace.js",
+      "target": {
+        "kind": "asar",
+        "inner": "src/main/taskTrace.js"
+      },
+      "sha256": "8449480d825d047704e609664f98d39ef821310da1ebfeba0b31000310b5d971",
+      "bytes": 42551,
+      "baseline": {
+        "sha256": "8449480d825d047704e609664f98d39ef821310da1ebfeba0b31000310b5d971",
+        "bytes": 42551
+      },
+      "added": false
+    },
+    {
+      "id": "frontend-index",
+      "patch": "patches/index.html",
+      "target": {
+        "kind": "asar",
+        "inner": "dist/renderer/index.html"
+      },
+      "sha256": "ad4f86685b61066da88e10e5ea25da8f1187358b8008f04754905b5d4f3159e2",
+      "bytes": 4922,
+      "baseline": {
+        "sha256": "ad4f86685b61066da88e10e5ea25da8f1187358b8008f04754905b5d4f3159e2",
+        "bytes": 4922
+      },
+      "added": false
+    },
+    {
+      "id": "frontend-replay",
+      "patch": "patches/trace-replay.html",
+      "target": {
+        "kind": "asar",
+        "inner": "dist/renderer/trace-replay.html"
+      },
+      "sha256": "11ccdcb7fe79c765ae55f636a436bc90f76098b5cd2e9994628ff09325f700f3",
+      "bytes": 17199,
+      "baseline": null,
+      "added": true
+    },
+    {
+      "id": "skill-file-write",
+      "patch": "patches/skills-file-write-run.js",
+      "target": {
+        "kind": "file",
+        "path": "resources/skills/file-write/run.js"
+      },
+      "sha256": "fe6caae16af53c87f27a940e54ef4177f3eaefcf3ff4f87856fc09f922248a97",
+      "bytes": 3603,
+      "baseline": {
+        "sha256": "bf2221b55d266c3dd8470830eac6a447fc848e380e4998b4daa0f23c4a2aa304",
+        "bytes": 1471
+      },
+      "added": false
+    }
+  ],
+  "appVersion": "0.21.67"
+}
