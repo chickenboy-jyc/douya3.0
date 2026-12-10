@@ -11,8 +11,8 @@
         "kind": "asar",
         "inner": "src/main/backend.js"
       },
-      "sha256": "5d9f11a233c4e11a0823095fa777cff21c5480d59b5f1a24fb877fbc7da6ecdf",
-      "bytes": 1068615,
+      "sha256": "6533c60e951462a357d81a37d85ec5370e5ddef69e9013dafc8b6c1530b4331c",
+      "bytes": 1076128,
       "baseline": {
         "sha256": "ac8ca6d73898858ae5dbe9ef51931da8206d4a1f2b14aff9a6cd7076e6a4eeed",
         "bytes": 1058031
