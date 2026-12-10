@@ -1,0 +1,144 @@
+diff --git a/.asar-work/baseline-backend.js b/.asar-work/full/src/main/backend.js
+index aaaee4f..bb58758 100644
+--- a/.asar-work/baseline-backend.js
++++ b/.asar-work/full/src/main/backend.js
+@@ -12659,6 +12659,32 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：
+               });
+             } else {
+               planAcked = true;
++              // ★★ 2026-12-10【用户点了「确认计划」= 执行授权，必须真正落到闸门】
++              //
++              // 要钉住的缺陷（真实 trace 铁证 task_mxd380ye_lem819，13 次 gate 拦截）：
++              //   本仓已有三处「因用户答复而升级授权」的登记点 —— 用户给素材(:12400)、
++              //   用户答完澄清(:12564)、历史轮已澄清(:12445)，三处都做了
++              //   `intentMode = INTENT_MODE.EXECUTE`。**唯独「用户确认计划」这一处漏了**：
++              //   只设了局部的 `planAcked = true`，而真正拦人的闸门读的是 `intentMode`
++              //   （`isSkillAllowed(name, intentMode)`）。
++              //
++              //   两套授权状态就此不一致：
++              //     · CONFIRM 档的门：已放行（planAcked = true）
++              //     · intent 闸门   ：仍锁着（intentMode 还是 QUESTION）
++              //   实测（纯函数、非推断）：`isSkillAllowed('shell-exec','QUESTION')` = {allowed:false}，
++              //   `file-write` 同样 false。⇒ 用户点了头，模型收到「开始执行」这句话，
++              //   然后每一次 shell-exec / file-write 都被拦，只能反复重试；
++              //   13 次之后它如实告诉用户「卡住了，一个文件都没落盘」，用户完全不知道为什么。
++              //
++              //   为什么这属于纯损失、不涉及安全让步：
++              //     「确认计划」是比「给素材」「答澄清」**更强**的一次点头 —— 用户看过了步骤清单
++              //     并按下了确认键。既然那三处都能升级，这一处不升级没有任何安全收益，
++              //     只制造「点了头还不干活」的死循环（正是 gateDirective 头注里记的那场老病）。
++              //   代价面不变：升级后仍受 confirm 门、工具熔断、交付自检等其余闸约束。
++              intentMode = INTENT_MODE.EXECUTE;
++              deliveryAuthGranted = true;   // 交付授权：用户确认了计划 ⇒ 这就是授权
++              lastExecGrantedAt.set(ownerKeyOf(payload), Date.now());
++              console.log('[intent] 用户已确认计划 ⇒ 本轮升级为「实际执行」，会改动环境的技能改由放行');
+               conversation.push({
+                 role: 'tool',
+                 tool_call_id: tc.id,
+@@ -14146,16 +14172,41 @@ function startBackend(options = {}) {
+       const upstreamURL = baseURL.replace(/\/+$/, '') + '/chat/completions';
+       const t0 = Date.now();
+       try {
+-        const up = await fetch(upstreamURL, {
++        // ★ 2026-12-10【测试连接不许说假话】产品定位："这个 agent 是给办公室里的笨蛋用的"。
++        //   设置页那个「测试 AI 连接」按钮，就是不懂技术的人**唯一能自己做的排障动作**，
++        //   它给出的每一个字都必须是真的，否则等于把人往错的方向推。
++        //   实测（本机网关 deepseek-flash 别名，同一请求连打 8 次）：max_tokens=8 时
++        //     · 6/8 次 content 是空串、reasoning_tokens 恰好=8、finish_reason=length
++        //       ⇒ 8 个 token 全被内部思考吃光，正文一个字都没留下；
++        //     · 旧逻辑只判 up.ok ⇒ 返回 {ok:true, reply:""} ⇒ 前端原样拼成
++        //       「✓ 模型连接成功（35ms）· 返回「」」。
++        //   用户看到"成功 + 返回空"，比直接报错更让人不知所措：到底是配错了还是软件坏了？
++        //   所以三处一起改：① 预算给足；② 明确关思考；③ 真空了就如实说空，不装成功。
++        const _testBody = {
++          model,
++          messages: [{ role: 'user', content: '只回复两个字：在线' }],
++          stream: false,
++          max_tokens: 800,          // 8 → 800：reasoning 模型小预算 = 正文必空（见上注）
++          reasoning_effort: 'none', // 排障探针不需要思考，关掉才不会把额度烧在念头里
++        };
++        let up = await fetch(upstreamURL, {
+           method: 'POST',
+           headers: authHeaders(apiKey),
+-          body: JSON.stringify({
+-            model,
+-            messages: [{ role: 'user', content: '只回复两个字：在线' }],
+-            stream: false,
+-            max_tokens: 8,
+-          }),
++          body: JSON.stringify(_testBody),
+         });
++        // 兜底：个别网关不认 reasoning_effort（回 400）⇒ 去掉该参数重试一次，
++        // 别把"参数不支持"报成"你连不上"。用 clone() 读探测文本，不破坏原 Response。
++        if (up.status === 400) {
++          const _peek = await up.clone().text().catch(() => '');
++          if (/reasoning|unsupported|unknown|invalid.{0,12}param/i.test(_peek)) {
++            delete _testBody.reasoning_effort;
++            up = await fetch(upstreamURL, {
++              method: 'POST',
++              headers: authHeaders(apiKey),
++              body: JSON.stringify(_testBody),
++            });
++          }
++        }
+         const text = await up.text();
+         const latencyMs = Date.now() - t0;
+         let json;
+@@ -14171,11 +14222,56 @@ function startBackend(options = {}) {
+           return;
+         }
+         const reply = json && json.choices && json.choices[0] && json.choices[0].message ? json.choices[0].message.content : '';
++        // ★ 2026-12-10【连通但没内容 ≠ 成功】reasoning 模型被预算掐死时就是这形态：
++        //   HTTP 200 / ok / content 空。对不懂技术的人，「成功 + 返回空」是最坏的反馈 ——
++        //   他既不知道该改配置，也不知道该找谁。这里如实降级成 ok:false，
++        //   并给一句他能原样转述给技术同事的话（含"不是你填错 Key"这句定心丸）。
++        if (!String(reply || '').trim()) {
++          const _rs = json && json.usage && json.usage.completion_tokens_details
++            ? Number(json.usage.completion_tokens_details.reasoning_tokens) || 0 : 0;
++          res.writeHead(200, { 'Content-Type': 'application/json' });
++          res.end(JSON.stringify({
++            ok: false, status: 200, model, baseURL, latencyMs, emptyReply: true,
++            error: '网关能连上（' + latencyMs + 'ms），但模型一个字都没返回'
++              + (_rs ? '（返回的 ' + _rs + ' 个 token 全被内部思考用掉了）' : '')
++              + '。这不是你填错了 Key —— 多半是模型或网关那边的问题，把这句话转给技术同事就行。',
++          }));
++          return;
++        }
+         res.writeHead(200, { 'Content-Type': 'application/json' });
+         res.end(JSON.stringify({ ok: true, model, baseURL, reply: String(reply).slice(0, 50), latencyMs }));
+       } catch (e) {
++        // ★ 2026-12-10【别把 fetch failed 甩给用户】原文是给开发者看的：
++        //   「无法连接模型网关：fetch failed」——不懂技术的人读到这句，等于什么也没读到，
++        //   既不知道是自己填错了，还是服务器挂了，也不知道下一步该干什么。
++        //   这里按真实错误码翻成人话，每条都带一句"你现在该做什么"。
++        //   code 仍原样返回（技术同事要看），但不再是用户唯一能看到的信息。
++        const code = String((e && e.cause && e.cause.code) || (e && e.code) || '');
++        let why = '网络不通，或者对方没有响应';
++        let todo = '先检查地址有没有写错；地址没问题就找技术同事确认服务是否开着';
++        if (e && e.name === 'AbortError') {
++          why = '等太久没有任何回应（超时了）';
++          todo = '重试一次；还是这样就是网络或对方服务的问题，找技术同事';
++        } else if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
++          why = '这个地址找不到（网址解析不出来）';
++          todo = '多半是地址写错了，逐个字符核对后再试一次';
++        } else if (code === 'ECONNREFUSED') {
++          why = '地址能通，但对方没有开这个服务';
++          todo = '确认地址后面的端口号对不对，或找技术同事确认服务是否在运行';
++        } else if (code === 'ECONNRESET' || code === 'ETIMEDOUT' || code === 'UND_ERR_CONNECT_TIMEOUT') {
++          why = '连接被中途掐断或超时';
++          todo = '重试一次；反复出现就找技术同事';
++        } else if (/CERT|SSL|TLS/i.test(code)) {
++          why = '对方的安全证书有问题';
++          todo = '这是对方服务器的问题，不是你填错了，找技术同事处理';
++        }
+         res.writeHead(200, { 'Content-Type': 'application/json' });
+-        res.end(JSON.stringify({ ok: false, error: '无法连接模型网关：' + (e.name === 'AbortError' ? '请求超时' : e.message), latencyMs: Date.now() - t0 }));
++        res.end(JSON.stringify({
++          ok: false,
++          error: '连不上模型网关：' + why + '。' + todo + '。',
++          code: code || undefined,
++          latencyMs: Date.now() - t0,
++        }));
+       }
+       return;
+     }
