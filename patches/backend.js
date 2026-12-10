@@ -3662,6 +3662,25 @@ function buildClaimContext(o) {
 /** 「这个 bug 已经修复」这类**关键结论**的识别（第 3 类）。刻意收窄，避免把正常叙述当成声称。 */
 const BUGFIX_CLAIM_RE = /(已(经)?修复|修复完成|已(经)?修好|修好了|问题已(经)?解决|已经解决)/;
 
+/**
+ * handleChat 的早退错误出口：200 + 一条 SSE 错误帧。
+ *
+ * 为什么不是 4xx/5xx：渲染层对非 2xx 的处置是「把响应体原文当错误消息抛出」，
+ * 于是界面上会出现带大括号的 {"error":"..."}。而 200 + {error:"人话"} 走的是
+ * `if(xt.error){ Ir=String(xt.error) }` 那条正规通道，显示成正常的错误提示。
+ * headersSent 时（流已开始）不能再写头，这里会自动跳过 writeHead。
+ */
+function replyChatError(res, message, detail) {
+  try {
+    if (!res.headersSent) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+    }
+    res.write('data: ' + JSON.stringify(detail ? { error: message, detail: String(detail) } : { error: message }) + '\n\n');
+    res.write('data: [DONE]\n\n');
+  } catch { /* 写不进就算了，绝不能让错误处理本身再抛一次 */ }
+  try { res.end(); } catch { /* ignore */ }
+}
+
 async function handleChat(req, res, cfg, skills) {
   let raw = '';
   for await (const chunk of req) raw += chunk;
@@ -3669,8 +3688,9 @@ async function handleChat(req, res, cfg, skills) {
   try {
     payload = JSON.parse(raw);
   } catch {
-    res.writeHead(400, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'invalid json' }));
+    // ★ 2026-12-10：原来是 400 + {error:'invalid json'}，渲染层会把这段原文当错误消息念出来。
+    //   正常用户碰不到（只有软件自己发错包才会），但一旦碰上，看到的是英文加引号。
+    replyChatError(res, '这次操作发出的请求格式不对（软件内部问题，不是你的操作有问题）。重试一次；还报就转给技术同事。', 'invalid json body');
     return;
   }
 
@@ -3685,8 +3705,9 @@ async function handleChat(req, res, cfg, skills) {
       const { runTigerChatTurn } = require('./agentEngineTiger');
       await runTigerChatTurn({ payload, res, cfg });
     } catch (e) {
-      if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'application/json' });
-      try { res.end(JSON.stringify({ error: 'tiger engine failed: ' + ((e && e.message) || e) })); } catch { /* ignore */ }
+      // ★ 2026-12-10：原来 500 + 'tiger engine failed: ...'。这是灰度引擎（默认 legacy），
+      //   撞上的人本来就已经在"非默认配置"里了，更需要一句能转述的话。
+      replyChatError(res, 'AI 执行引擎出错了（当前用的是 tiger 引擎）。把这句话转给技术同事。', (e && e.message) || e);
     }
     return;
   }
@@ -3695,8 +3716,8 @@ async function handleChat(req, res, cfg, skills) {
       const { runDshChatTurn } = require('./agentEngineDsh');
       await runDshChatTurn({ payload, res, cfg });
     } catch (e) {
-      if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'application/json' });
-      try { res.end(JSON.stringify({ error: 'dsh engine failed: ' + ((e && e.message) || e) })); } catch { /* ignore */ }
+      // ★ 2026-12-10：同上（dsh 引擎）。
+      replyChatError(res, 'AI 执行引擎出错了（当前用的是 DSH 引擎）。把这句话转给技术同事。', (e && e.message) || e);
     }
     return;
   }
@@ -3705,8 +3726,12 @@ async function handleChat(req, res, cfg, skills) {
   const baseURL = normalizeBaseURL(payload.baseURL || cfg.baseURL);
   // 仅公网 DeepSeek（api.deepseek.com）要求用户自填 Key；内网模型网关零配置即可对话（登录即用）。
   if (!apiKey && /api\.deepseek\.com/.test(baseURL)) {
-    res.writeHead(400, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'missing apiKey' }));
+    // ★ 2026-12-10【这条最要紧】产品定位是"给办公室里的笨蛋用"：
+    //   买回来第一次打开、没去设置页填 Key，就是撞这条。原来他说看到的是
+    //   {"error":"missing apiKey"} —— 对一个不懂技术的人，这串英文字符
+    //   既没说是"你没填"，也没说"去哪填"，他能做的只有找人来。
+    //   所以文案必须给到：①不是你弄坏了；②去哪；③填完怎么确认。
+    replyChatError(res, '还没填 API Key。打开左上角「设置」→「AI 连接」，把 Key 填进去，填完点「测试连接」确认一次，再回来就能聊了。');
     return;
   }
 
@@ -3766,6 +3791,24 @@ async function handleChat(req, res, cfg, skills) {
     res.write('data: ' + JSON.stringify({ error: _msg, detail: String((e && e.message) || e) }) + '\n\n');
     res.write('data: [DONE]\n\n');
     res.end();
+    return;
+  }
+
+  // ★ 2026-12-10【上游报错被原样透传成"假 SSE"⇒ 界面全空白】
+  //   实测（真实网关 + 无效 Key）：
+  //     HTTP/1.1 200 OK + Content-Type: text/event-stream
+  //     正文却是 {"error":{"message":"Authentication Fails, Your api key: ****q9vg is invalid"}}
+  //   渲染层按 `startsWith("data:")` 分帧，这行不以 data: 开头 ⇒ 整行被丢弃 ⇒
+  //   用户看到的是**彻底空白**，既不知道 Key 错了，也不知道该怎么办。
+  //   这比报英文更糟：报英文至少说明"出事了"，空白只会让人以为软件卡了。
+  if (!upstream.ok) {
+    let _detail = '';
+    try { _detail = (await upstream.text() || '').slice(0, 300); } catch { /* ignore */ }
+    replyChatError(
+      res,
+      humanizeUpstreamText('LLM HTTP ' + upstream.status + ' ' + _detail),
+      'upstream status ' + upstream.status + (upstream.statusText ? ' ' + upstream.statusText : '')
+    );
     return;
   }
 
