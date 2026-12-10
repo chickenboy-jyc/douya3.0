@@ -5,6 +5,57 @@
 
 ---
 
+## 2026-12-10 · 补登：`/api/chat` 主路径也同样不说人话（第四轮的漏网）
+
+上一轮修的是 `/api/chat-once`（18 个模块助手）和连接器测试 —— **但最常走的 `/api/chat` 一个字没动**。
+界面上的主对话走的就是这条路，它有三个独立的"不说话"：
+
+| # | 位置（改前） | 用户实际看到 |
+|---|---|---|
+| ① | `catch (e) { res.writeHead(502); res.end({error:'upstream request failed: '+e.message}) }` | 带大括号的**原始 JSON**，因为渲染层 `Yn=String(await Qt.text())` → `throw new Error(Yn)`，把响应体原文当错误消息 |
+| ② | `if (!upstream.body) { res.end(); return; }` | **什么都没有**，流干净关闭，像软件卡了 |
+| ③ | `catch (e) { res.write('\n\n[data: error]\n'); }` | **什么都没有**：缺 `data: ` 前缀，渲染层 `if(!Uu.startsWith("data:"))continue` 整行丢弃 |
+
+③ 最阴：断流时界面上只看到「答复说到一半停住」，用户无法分辨「AI 还在想」和「已经断了」。
+
+### 改法
+
+渲染层其实有一条专给错误的通道：`if(xt.error){ Ir=String(xt.error); ... }` → `ci(Ia({message:Ir}))`。
+所以正解是 **HTTP 200 + `data: {"error":"人话"}` + `data: [DONE]`**，不是 502 + 原始 JSON。
+
+| # | 改后 |
+|---|---|
+| ① | 200 + `{error: humanize(...), detail: 原文}`，并补 `[e.cause.code]` |
+| ② | 按**实际转发字节数**判空：`sentBytes += value.length`，收尾时 `=== 0` 就发人话帧 |
+| ③ | 合法 SSE：`{error:"AI 的回答中途断了：…", detail:"stream interrupted: terminated [UND_ERR_SOCKET]"}` + `[DONE]` |
+
+`humanizeUpstreamText(raw, headOverride)` 加了可选标题，好让③说「回答中途断了」而不是「连不上」。
+
+### ② 的第一版判断是错的（如实留痕）
+
+第一版改的是 `if (!upstream.body)` 那个分支。实测假网关返回 `200 + 空 body` 时**什么都没发** ——
+因为 fetch 对空响应体也给一个**非空**的 body 流，那个 `if` 永远不成立；读循环第一次 read 就 done。
+判据必须换成"我们到底往客户端写了几个字节"，这是唯一的硬事实。
+
+### 验证
+
+真实网关触发不了②③（它不会主动掐自己），所以写了个假网关（499 行内的 60 行，跑完即删）：
+
+| 用例 | 改后实测 |
+|---|---|
+| A) 死端口 59999 | 200 + `{"error":"连不上 AI 服务：地址能通，但对方没有开这个服务…（技术细节：upstream request failed: fetch failed [ECONNREFUSED]）"}` |
+| B) 假网关 200 空 body | `{"error":"AI 服务连上了，但一点内容都没返回…","detail":"upstream 200 with 0 bytes on …/chat/completions"}` |
+| C) 假网关吐两帧后 `socket.destroy()` | 先透传两帧真实内容 → `{"error":"AI 的回答中途断了：…（技术细节：stream interrupted: terminated [UND_ERR_SOCKET]）"}` → `[DONE]` |
+| 正常问答 | 5.4s / 1s 两次，答出 `7` / `11`，无 error 帧，末帧 `[DONE]` |
+
+**兼容性前置核对**（改之前做的，不是事后补的）：定时任务的回环消费端在 `ok` 分支里本来就
+`if (ev.error) { out.error = err; out.ok = false; }` —— 改成 200+error 帧它拿到的信息更准，
+不会把失败误判成成功。
+
+**生效包** `patches/backend.js` = `188730ee966cf733` / 1,085,160B；`verify-installed` 7/7。
+
+---
+
 ## 2026-12-10 · 第四轮：报错说人话（四条腿的第三块）
 
 背景：产品定位四条腿 —— 不撒谎 / 慢也要有交代 / 报错说人话 / 出事可回放。
