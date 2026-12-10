@@ -5,6 +5,86 @@
 
 ---
 
+## 2026-12-10 · 第四轮：报错说人话（四条腿的第三块）
+
+背景：产品定位四条腿 —— 不撒谎 / 慢也要有交代 / 报错说人话 / 出事可回放。
+前两轮把前两条和自己的账算清了，这一轮补第三条：**用户看不懂的错，等于没报错。**
+
+### 缺陷：真正天天被点的两条路，还在说英文
+
+设置页那个「测试 AI 连接」上一轮已经全中文（含「不是你填错了 Key」这种定心丸），
+但它只是排障的**最后一步**。用户平常撞上的是另外两条路：
+
+| 用户碰到的入口 | 走哪个接口 | 改动前原文 |
+|---|---|---|
+| 18 个模块助手（简报 / 竞品 / 市场诊断 / 活动 / GEO） | `/api/chat-once` | `upstream request failed: fetch failed（已自动重试 2 次）` |
+| 同上，上游限流 | `/api/chat-once` | `LLM HTTP 503 {"error":{"message":"..."}}`（原始 JSON 200 字） |
+| 连接器卡片「测试」 | `/api/connectors/:id/test` | 裸 `e.message`（`getaddrinfo ENOTFOUND ...`） |
+| 忘填 Key | `/api/chat-once` | `missing apiKey` |
+
+渲染层证据（生效包 `dist/renderer/assets/index-bd6KbIaL.js`，原文片段）：
+
+```
+.then(De=>{Bu(De&&De.ok?"✓ 连接成功":"✗ 连接失败："+(De&&De.error||"未知错误"))
+```
+
+后端给什么它就念什么，中间**一个字都没兜**。该 bundle 里 `.error||` 出现 104 处。
+
+### 根因
+
+1. 人话翻译（code → why / todo）是**内联**写在 `/api/llm/test` 处理器里的，别处拿不到，
+   只能各写各的（于是都没写）；
+2. `fetch failed` 本身不含真因 —— 端口没开 / DNS 挂了 / 证书坏了**全叫 fetch failed**，
+   真错误码藏在 `e.cause.code` 里。不取出来，翻译只能退化成「网络不通」，
+   而端口没开的人去查网络，方向从第一步就是错的。
+
+### 改法
+
+抽出两个纯函数（`patches/backend.js` 内，紧跟 `fetchChatCompletionsWithRetry` 之前）：
+
+```js
+netErrAdvice(codeRaw, status)      // → { why, todo }：发生了什么 + 你现在该做什么
+humanizeUpstreamText(raw)          // → 「人话。（技术细节：原文）」
+```
+
+语义边界写死：**error 给人看，detail 给技术同事看**，两者都回。只回前者技术同事无从查起，
+只回后者就是本次要修的病。8 处文案替换 + `lastError` 补 `[e.cause.code]`。
+
+替换清单（逐行断言锚点，任一不符整份不写盘，避免误伤同名的其余接口）：
+
+| 位置 | 改动 |
+|---|---|
+| `fetchChatCompletionsWithRetry` 返回值 | `humanize(lastError)` + 原文进 `detail` |
+| `catch` 内 `lastError` | 追加 `[ECONNREFUSED]` 这类真错误码 |
+| `/api/chat-once` 5 处 return | 401/403 → 鉴权人话；HTTP 码 → 按码翻译；空结果 → 定心丸；invalid json → 内部问题声明 |
+| `/api/connectors/:id/test` | 裸 `e.message` → `humanize` + `detail` |
+
+### 验证（实测接口返回，非推断）
+
+| 场景 | 改后返回 |
+|---|---|
+| chat-once → 死端口 59999 | 连不上 AI 服务：**地址能通，但对方没有开这个服务**。确认地址后面的端口号对不对…（技术细节：`upstream request failed: fetch failed [ECONNREFUSED]`） |
+| chat-once → 真 401（假 Key 打公网） | **AI 服务没有正常响应：这次请求被拒绝了**（Key 无效、已过期，或没有权限）。去设置页重新填一次 API Key… |
+| llm/test → 死端口（回归） | 连不上模型网关：地址能通，但对方没有开这个服务。（`code":"ECONNREFUSED`） |
+| chat-once 成功路径 | `{"ok":true,"content":"在线"}` |
+| /api/chat 纯问答（主路径） | 流式答出 `2`，25 token 思考，主路径未受影响 |
+
+**验证过程中改了两版**（第一版不够好，如实留痕）：
+
+| 第一版实测 | 问题 | 修法 |
+|---|---|---|
+| 死端口被说成「网络不通，或者对方没有响应」 | 真因是端口没开，指错方向 | 从 `e.cause.code` 取码，映射成「对方没有开这个服务」 |
+| 「连不上 AI 服务：AI 服务拒绝了这次请求」 | 有 HTTP 码说明**连上了**，说「连不上」自相矛盾 | 有码 → 「AI 服务没有正常响应」；无码才说「连不上」 |
+
+**环境落差（记录在案）**：把 JSON 直接当命令行参数传给 `curl.exe` 会被吞掉引号，
+首轮 A/B 两个用例其实打到了 `invalid json` 分支（后端返回「请求格式不对」），
+读数看着像"改错了"，真因是测量方式坏了。改用 `--data-binary @file` 才测到真东西。
+
+**已知未动**：`/api/llm/chat`（`upstream request failed` 的另一处）在渲染层 bundle 里
+命中 **0 次** —— 没人在调，改它只是自娱自乐，留着。
+
+---
+
 ## 2026-12-10 · 第三轮：两个"点了头还不干活"的缺陷
 
 背景：用户定调「主要工作是做豆芽，GitHub 只是账本」。本轮从真实 trace 反推，
