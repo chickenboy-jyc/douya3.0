@@ -14719,10 +14719,21 @@ function startBackend(options = {}) {
       try {
         if (fmt === 'text') {
           res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-          res.end(taskTrace.replayText(taskTrace.replay(tid)));
+// ★ 2026-12-10：把运行状态喂给回放层。runningTasks 的 key 就是 taskId
+//   （set 在任务入口 6456 行、delete 在 finally 13575 行），是「这个任务还在本进程跑吗」的唯一真源。
+//   不传只能靠闲置时长猜，而靠猜就会把「正在跑」说成「已经死了」——
+//   等于把撒谎从任务层搬到回放层。
+          res.end(taskTrace.replayText(taskTrace.replay(tid, { isAlive: (x) => runningTasks.has(String(x)) })));
         } else {
           res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ ok: true, ...taskTrace.replay(tid) }));
+// ★ 2026-12-10：把运行状态喂给回放层。runningTasks 的 key 就是 taskId
+//   （set 在任务入口 6456 行、delete 在 finally 13575 行），是「这个任务还在本进程跑吗」的唯一真源。
+//   不传只能靠闲置时长猜，而靠猜就会把「正在跑」说成「已经死了」——
+//   等于把撒谎从任务层搬到回放层。
+          res.end(JSON.stringify({
+            ok: true,
+            ...taskTrace.replay(tid, { isAlive: (x) => runningTasks.has(String(x)) }),
+          }));
         }
       } catch (e) {
         res.writeHead(500, { 'Content-Type': 'application/json' });
