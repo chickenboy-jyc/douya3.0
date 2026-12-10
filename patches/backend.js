@@ -3754,8 +3754,18 @@ async function handleChat(req, res, cfg, skills) {
       }),
     });
   } catch (e) {
-    res.writeHead(502, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'upstream request failed: ' + e.message }));
+    // ★ 2026-12-10【主路径不许把 502+原始 JSON 甩给用户】
+    //   渲染层对非 2xx 的处理是「把响应体原文当错误消息抛出」
+    //   （`Yn = String(await Qt.text())` → `throw new Error(Yn)`），
+    //   所以在界面上用户看到的是带大括号的 {"error":"upstream request failed: fetch failed"}。
+    //   改成 200 + 一条 {error:"人话"} 的 SSE 帧：那条通道渲染层认（`if(xt.error)`），
+    //   会走正规的错误提示渲染，而不是把 JSON 丢到聊天内容里。
+    const _cc = String((e && e.cause && e.cause.code) || (e && e.code) || '');
+    const _msg = humanizeUpstreamText('upstream request failed: ' + ((e && e.message) || e) + (_cc ? ' [' + _cc + ']' : ''));
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+    res.write('data: ' + JSON.stringify({ error: _msg, detail: String((e && e.message) || e) }) + '\n\n');
+    res.write('data: [DONE]\n\n');
+    res.end();
     return;
   }
 
@@ -3769,20 +3779,51 @@ async function handleChat(req, res, cfg, skills) {
   });
 
   if (!upstream.body) {
+    // ★ 2026-12-10【空响应体 = 静默结束 = 用户干等，最坏的一种"没撒谎但也没交代"】
+    //   原来直接 res.end()，流干净地关掉，界面上什么都不出现 —— 用户只会以为软件卡了。
+    res.write('data: ' + JSON.stringify({
+      error: 'AI 服务连上了，但一点内容都没返回（响应体是空的）。这不是你的操作有问题 —— 重试一次；还这样就找技术同事。',
+      detail: 'upstream status ' + (upstream && upstream.status) + ' with empty body',
+    }) + '\n\n');
+    res.write('data: [DONE]\n\n');
     res.end();
     return;
   }
 
   const reader = upstream.body.getReader();
   const decoder = new TextDecoder();
+  // ★ 2026-12-10【按「实际转发字节」判空，不按 upstream.body 是否存在】
+  //   实测（假网关 200 + 空 body）：fetch 对空响应体也会给一个**非空**的 body 流，
+  //   所以上面那个 `if (!upstream.body)` 永远不成立；读循环第一次 read 就 done、
+  //   直接 res.end()，界面上什么都不出现 —— 用户以为软件卡了，其实这一轮已经结束。
+  //   唯一的硬判据是"我们到底往客户端写了几个字节"。
+  let sentBytes = 0;
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      sentBytes += value.length;
       res.write(decoder.decode(value, { stream: true }));
     }
+    if (sentBytes === 0) {
+      res.write('data: ' + JSON.stringify({
+        error: 'AI 服务连上了，但一点内容都没返回（响应体是空的）。这不是你的操作有问题 —— 重试一次；还这样就找技术同事。',
+        detail: 'upstream 200 with 0 bytes on ' + upstreamURL,
+      }) + '\n\n');
+      res.write('data: [DONE]\n\n');
+    }
   } catch (e) {
-    res.write('\n\n[data: error]\n');
+    // ★ 2026-12-10【这行原来不是 SSE，等于没发】
+    //   原文 res.write('\n\n[data: error]\n') —— 缺 `data: ` 前缀、内容是方括号，
+    //   渲染层按 `startsWith("data:")` 分帧，这一整行会被 continue 掉 ⇒ 断流时界面上
+    //   什么解释都没有，只剩答复说到一半停住。用户无法分辨"AI 还在想"和"已经断了"。
+    const _cc2 = String((e && e.cause && e.cause.code) || (e && e.code) || '');
+    const _msg2 = humanizeUpstreamText(
+      'stream interrupted: ' + ((e && e.message) || e) + (_cc2 ? ' [' + _cc2 + ']' : ''),
+      'AI 的回答中途断了'
+    );
+    res.write('data: ' + JSON.stringify({ error: _msg2, detail: String((e && e.message) || e) }) + '\n\n');
+    res.write('data: [DONE]\n\n');
   } finally {
     res.end();
   }
@@ -3866,7 +3907,7 @@ function netErrAdvice(codeRaw, status) {
 }
 
 /** 把任意上游/网络异常文本翻成「人话 + 你该做什么」，原文收进技术细节。 */
-function humanizeUpstreamText(raw) {
+function humanizeUpstreamText(raw, headOverride) {
   const s = String(raw == null ? '' : raw).trim();
   // HTTP 码优先从文本里认：调用方大多只把拼好的字符串传下来
   const m = /HTTP\s*(\d{3})/i.exec(s);
@@ -3877,7 +3918,7 @@ function humanizeUpstreamText(raw) {
   const isDsh = /dsh/i.test(s);
   // 有 HTTP 码说明「连上了但不通」，还说「连不上」就是自相矛盾：
   // 用户会按「检查网线」去查一个其实是 Key 写错的问题。两种情形必须分开说。
-  const head = isDsh ? 'AI 执行引擎出错' : (status ? 'AI 服务没有正常响应' : '连不上 AI 服务');
+  const head = headOverride || (isDsh ? 'AI 执行引擎出错' : (status ? 'AI 服务没有正常响应' : '连不上 AI 服务'));
   const detail = s.replace(/\s+/g, ' ').slice(0, 140);
   return head + '：' + why + '。' + todo + '。' + (detail ? '（技术细节：' + detail + '）' : '');
 }
