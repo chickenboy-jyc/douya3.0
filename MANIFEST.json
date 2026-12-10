@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-10T13:01:58.107Z",
+  "generatedAt": "2026-12-10T13:14:04.486Z",
   "app": "douya-claw",
   "note": "sha256 为补丁文件内容哈希；verify-installed.mjs 用它比对生效环境，任何不一致都说明发生漂移。appVersion 用于发现「软件被自动更新过」——升级会整体替换 app.asar，补丁必然丢失。",
   "entries": [
@@ -11,8 +11,8 @@
         "kind": "asar",
         "inner": "src/main/backend.js"
       },
-      "sha256": "1fc64b2d99f2d31e04c82328d4b3943f990b2f705b93f9e3b2a0e5210b382216",
-      "bytes": 1089211,
+      "sha256": "975aecaf56808c5653e9f5b21e238d8539b5e7acffea8519dcfcad82cadf9819",
+      "bytes": 1090105,
       "baseline": {
         "sha256": "ac8ca6d73898858ae5dbe9ef51931da8206d4a1f2b14aff9a6cd7076e6a4eeed",
         "bytes": 1058031
@@ -26,8 +26,8 @@
         "kind": "asar",
         "inner": "src/main/taskTrace.js"
       },
-      "sha256": "8449480d825d047704e609664f98d39ef821310da1ebfeba0b31000310b5d971",
-      "bytes": 42551,
+      "sha256": "78c62ae5f62ead19c6b48944584506e58daf2deec87f0610c620648f8fb9d9cf",
+      "bytes": 47319,
       "baseline": {
         "sha256": "8449480d825d047704e609664f98d39ef821310da1ebfeba0b31000310b5d971",
         "bytes": 42551
@@ -56,8 +56,8 @@
         "kind": "asar",
         "inner": "dist/renderer/trace-replay.html"
       },
-      "sha256": "11ccdcb7fe79c765ae55f636a436bc90f76098b5cd2e9994628ff09325f700f3",
-      "bytes": 17199,
+      "sha256": "743e52ace1fc969176ae541acfe1d85b98db078b2289cacf2d6bf57a23119b44",
+      "bytes": 18424,
       "baseline": null,
       "added": true
     },
