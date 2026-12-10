@@ -1,0 +1,166 @@
+--- a/src/main/backend.js
++++ b/src/main/backend.js
+@@ -3810,6 +3810,78 @@
+  * @returns {Promise<{ok:true, resp:Response} | {ok:false, error:string, status:number}>}
+  *   ok:false 时 error 含真实原因（重试后仍失败的 HTTP 码，或网络层错误），status 为 0 表示网络错误。
+  */
++
++/**
++ * ★ 2026-12-10【把「fetch failed」翻成人话 · 从 /api/llm/test 里抽出来共用】
++ *
++ * 原来只有设置页那个「测试 AI 连接」按钮享受人话待遇（那段 code→why/todo 映射是
++ * 内联在 /api/llm/test 处理器里的，别处拿不到）。而真正天天被点的是：
++ *   · 18 个模块助手（简报 / 竞品 / 市场诊断 / 活动策划 / GEO）—— 全走 /api/chat-once；
++ *   · 连接器卡片上的「测试」—— 走 /api/connectors/:id/test。
++ * 这两条路此前把 upstream request failed: fetch failed、LLM HTTP 503 {"error":...}、
++ * getaddrinfo ENOTFOUND 这类原文直接拼进渲染层的「✗ 连接失败：」后面。
++ * 对不懂技术的人，读到的等于什么都没读到：不知道自己填错了、还是软件坏了、下一步该干什么。
++ *
++ * 语义边界（调用方务必区分）：
++ *   · 返回的 error 是**给人看的**：说清"发生了什么 + 你现在该做什么"；
++ *   · 返回的 detail 是**给技术同事看的**：上游原文，一名不删，只截长度。
++ *   两者都要回，只回前者会让技术同事无从查起，只回后者就是本次要修的病。
++ */
++function netErrAdvice(codeRaw, status) {
++  const code = String(codeRaw || '').toUpperCase();
++  if (status === 401 || status === 403) {
++    return { why: '这次请求被拒绝了（Key 无效、已过期，或没有权限）', todo: '去设置页重新填一次 API Key，填完点「测试连接」确认' };
++  }
++  if (status === 402) {
++    return { why: '账户余额不足，服务方停止响应', todo: '去服务商后台充值后再试' };
++  }
++  if (status === 404) {
++    return { why: '地址或模型名对不上，服务方找不到这个接口或模型', todo: '核对设置页里的「接口地址」和「模型名」，注意别多写或漏写 /v1' };
++  }
++  if (status === 400 || status === 422) {
++    return { why: '服务方认为这次请求的格式不对', todo: '多半是模型名写错、或这个模型不支持当前调用方式；把下面的技术细节转给技术同事' };
++  }
++  if (status === 429) {
++    return { why: '请求太频繁，或者额度已经用完', todo: '等一分钟再试；反复出现就去服务商后台看额度' };
++  }
++  if (status >= 500) {
++    return { why: '对方服务器繁忙或正在维护（HTTP ' + status + '）', todo: '不是你的问题，等几分钟再试' };
++  }
++  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
++    return { why: '这个地址找不到（网址解析不出来）', todo: '多半是地址写错了，逐个字符核对后再试一次' };
++  }
++  if (code === 'ECONNREFUSED') {
++    return { why: '地址能通，但对方没有开这个服务', todo: '确认地址后面的端口号对不对，或找技术同事确认服务是否在运行' };
++  }
++  if (code === 'ECONNRESET' || code === 'ETIMEDOUT' || code === 'UND_ERR_CONNECT_TIMEOUT') {
++    return { why: '连接被中途掐断或超时', todo: '重试一次；反复出现就找技术同事' };
++  }
++  if (/CERT|SSL|TLS/.test(code)) {
++    return { why: '对方的安全证书有问题', todo: '这是对方服务器的问题，不是你填错了，找技术同事处理' };
++  }
++  if (/ABORT|TIMEOUT|超时/.test(code)) {
++    return { why: '等太久没有任何回应（超时了）', todo: '重试一次；还是这样就是网络或对方服务的问题，找技术同事' };
++  }
++  return { why: '网络不通，或者对方没有响应', todo: '先确认这台电脑能上网；能上网就重试一次，还不行找技术同事' };
++}
++
++/** 把任意上游/网络异常文本翻成「人话 + 你该做什么」，原文收进技术细节。 */
++function humanizeUpstreamText(raw) {
++  const s = String(raw == null ? '' : raw).trim();
++  // HTTP 码优先从文本里认：调用方大多只把拼好的字符串传下来
++  const m = /HTTP\s*(\d{3})/i.exec(s);
++  const status = m ? Number(m[1]) : 0;
++  // Node 的 error.code 有时被拼进 message（fetch failed 的 cause.code 才是真因），尽力捞一个
++  const cm = /\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|CERT_[A-Z_]+)\b/.exec(s);
++  const { why, todo } = netErrAdvice(cm ? cm[1] : s, status);
++  const isDsh = /dsh/i.test(s);
++  // 有 HTTP 码说明「连上了但不通」，还说「连不上」就是自相矛盾：
++  // 用户会按「检查网线」去查一个其实是 Key 写错的问题。两种情形必须分开说。
++  const head = isDsh ? 'AI 执行引擎出错' : (status ? 'AI 服务没有正常响应' : '连不上 AI 服务');
++  const detail = s.replace(/\s+/g, ' ').slice(0, 140);
++  return head + '：' + why + '。' + todo + '。' + (detail ? '（技术细节：' + detail + '）' : '');
++}
++
+ async function fetchChatCompletionsWithRetry(upstreamURL, bodyObj, apiKey) {
+   let lastError = 'upstream request failed';
+   let lastStatus = 0;
+@@ -3834,7 +3906,11 @@
+       lastError = 'LLM HTTP ' + resp.status + (detail ? ' ' + detail : '');
+     } catch (e) {
+       lastStatus = 0;
+-      lastError = 'upstream request failed: ' + (e && e.message ? e.message : String(e));
++      // fetch failed 本身不含真因：端口没开 / DNS 挂了 / 证书坏了全叫 fetch failed，
++      // 真正的错误码藏在 e.cause.code 里。不把它取出来，人话翻译就只能退化成
++      // 「网络不通」——而端口没开的人去查网络，方向从一开始就是错的。
++      const _cc = String((e && e.cause && e.cause.code) || (e && e.code) || '');
++      lastError = 'upstream request failed: ' + (e && e.message ? e.message : String(e)) + (_cc ? ' [' + _cc + ']' : '');
+     } finally {
+       clearTimeout(timer);
+     }
+@@ -3842,7 +3918,7 @@
+       await new Promise((r) => setTimeout(r, LLM_RETRY_DELAYS_MS[attempt]));
+     }
+   }
+-  return { ok: false, error: lastError + '（已自动重试 ' + LLM_RETRY_DELAYS_MS.length + ' 次）', status: lastStatus };
++  return { ok: false, error: humanizeUpstreamText(lastError) + '（已自动重试 ' + LLM_RETRY_DELAYS_MS.length + ' 次）', detail: lastError, status: lastStatus };
+ }
+ 
+ async function handleChatOnce(req, res, cfg) {
+@@ -3853,7 +3929,7 @@
+     payload = JSON.parse(raw);
+   } catch {
+     res.writeHead(400, { 'Content-Type': 'application/json' });
+-    res.end(JSON.stringify({ ok: false, error: 'invalid json' }));
++    res.end(JSON.stringify({ ok: false, error: '这次操作发出的请求格式不对（软件内部问题，不是你的操作有问题）。重试一次；还报就转给技术同事。' }));
+     return;
+   }
+ 
+@@ -3874,7 +3950,7 @@
+       }
+     } catch (e) {
+       res.writeHead(200, { 'Content-Type': 'application/json' });
+-      res.end(JSON.stringify({ ok: false, error: 'dsh chat-once failed: ' + ((e && e.message) || e) }));
++      res.end(JSON.stringify({ ok: false, error: humanizeUpstreamText('dsh chat-once failed: ' + ((e && e.message) || e)) }));
+     }
+     return;
+   }
+@@ -3884,7 +3960,7 @@
+   // 仅公网 DeepSeek 要求用户自填 Key（与 handleChat 保持一致）
+   if (!apiKey && /api\.deepseek\.com/.test(baseURL)) {
+     res.writeHead(400, { 'Content-Type': 'application/json' });
+-    res.end(JSON.stringify({ ok: false, error: 'missing apiKey' }));
++    res.end(JSON.stringify({ ok: false, error: '还没有填 API Key。去「设置」里的 AI 连接填上，然后点「测试连接」确认一次。' }));
+     return;
+   }
+ 
+@@ -3916,7 +3992,7 @@
+     let detail = '';
+     try { detail = await upstream.text(); } catch {}
+     res.writeHead(200, { 'Content-Type': 'application/json' });
+-    res.end(JSON.stringify({ ok: false, error: 'LLM HTTP ' + upstream.status + ' ' + detail.slice(0, 200) }));
++    res.end(JSON.stringify({ ok: false, error: humanizeUpstreamText('LLM HTTP ' + upstream.status + ' ' + detail.slice(0, 200)) }));
+     return;
+   }
+ 
+@@ -3925,7 +4001,7 @@
+     data = await upstream.json();
+   } catch {
+     res.writeHead(200, { 'Content-Type': 'application/json' });
+-    res.end(JSON.stringify({ ok: false, error: 'LLM 返回解析失败' }));
++    res.end(JSON.stringify({ ok: false, error: 'AI 返回的内容读不懂（格式坏了），拿不到结果。重试一次；反复这样就把这句话转给技术同事。' }));
+     return;
+   }
+ 
+@@ -3944,7 +4020,7 @@
+   } catch { /* 记账失败绝不影响返回 */ }
+   if (typeof fallback !== 'string' || !fallback.trim()) {
+     res.writeHead(200, { 'Content-Type': 'application/json' });
+-    res.end(JSON.stringify({ ok: false, error: 'LLM 返回空结果' }));
++    res.end(JSON.stringify({ ok: false, error: 'AI 能连上，但一个字都没生成出来。这不是你填错了 Key —— 重试一次；还是空的就把这句话转给技术同事。' }));
+     return;
+   }
+ 
+@@ -14968,7 +15044,7 @@
+         res.end(JSON.stringify(result));
+       } catch (e) {
+         res.writeHead(500, { 'Content-Type': 'application/json' });
+-        res.end(JSON.stringify({ ok: false, error: e.message }));
++        res.end(JSON.stringify({ ok: false, error: '连接器测试没通过：' + humanizeUpstreamText(e && e.message), detail: String((e && e.message) || e) }));
+       }
+       return;
+     }
