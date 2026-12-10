@@ -1,0 +1,78 @@
+diff --git a/C:/Users/kjmm-26050601/AppData/Local/Temp/roleAgents.prev.js b/patches/roleAgents.js
+index 733ba75..f0f4bb1 100644
+--- a/C:/Users/kjmm-26050601/AppData/Local/Temp/roleAgents.prev.js
++++ b/patches/roleAgents.js
+@@ -27,6 +27,20 @@
+ const RETRY_DELAYS = [800, 1600];
+ const RETRYABLE = new Set([408, 429, 502, 503, 504]);
+ const TIMEOUT_MS = 45000;
++// ★ 2026-12-10【超时阈值卡在真实耗时中间 ⇒ 沉默地白烧 90 秒】真机实测（同一句需求，三次任务）：
++//   甲定契约耗时 85.4s / 128.0s / 129.0s，而 Qwen 侧单次真实耗时只有 **36.0 / 42.4 / 46.9 秒**
++//   （探针用 buildContract 的真实 system+user 打的，system 2589 字 / user 563 字 / max_tokens 3000，
++//     三次中两次落在 45 秒阈值两侧）。
++//   45 秒阈值正好压在分布中间 ⇒ 约一半请求被 ac.abort() 杀掉，然后按 RETRY_DELAYS 重发一次完整请求：
++//   45 + 0.8 + 45 + 1.6 + 36 ≈ 128 秒，与实测 128/129 秒逐秒吻合。
++//   代价不只是慢：每次重试都是一次完整计费，reasoning 3800~5300 字，token 直接 ×3。
++//   治本 = 按模型分档：推理模型（qwen-max 系）单次就要 40 秒上下，给 100 秒才留得下余量；
++//   flash 家族快，保持 45 秒不动（它们本来也没有长推理）。
++const TIMEOUT_MS_SLOW = 100000;
++function timeoutFor(model) {
++  const m = String(model || '').toLowerCase();
++  return m.includes('qwen') ? TIMEOUT_MS_SLOW : TIMEOUT_MS;
++}
+ // 甲的预算：所有候选模型都是推理模型（reasoning_content 先吃掉一部分预算），预算太小会把
+ // 真正要的 JSON content 挤成空串（实测 flash 1600 → null-response）。
+ // ★ 内网网关对 deepseek-flash 系别名的 max_tokens 有硬上限 3000，超过直接回 400 伪装成
+@@ -46,7 +60,7 @@ function clip(s, n) {
+ }
+ 
+ /** 非流式补全（内部复用，带同策略重试）。失败返回 null。 */
+-async function callRole({ baseURL, apiKey, model, system, user, temperature = 0.2, maxTokens = MAX_TOKENS, diag }) {
++async function callRole({ baseURL, apiKey, model, system, user, temperature = 0.2, maxTokens = MAX_TOKENS, diag, noThink = false }) {
+   const url = String(baseURL || '').replace(/\/+$/, '') + '/chat/completions';
+   if (!baseURL || !model) { if (diag) diag.reason = 'no-endpoint'; return null; }
+   const headers = { 'Content-Type': 'application/json' };
+@@ -58,9 +72,18 @@ async function callRole({ baseURL, apiKey, model, system, user, temperature = 0.
+     temperature,
+     max_tokens: budgetFor(model, maxTokens),
+   };
++  // ★ 2026-12-10【契约这活不该开思考】同一份真实请求（system 2589 字 / user 563 字 / max_tokens 3000）
++  //   四种开关实测，只有 reasoning_effort 生效（enable_thinking / thinking.type 网关完全不认，thinking 照旧四千字）：
++  //     · 原样          51.9s  content 1296 字  reasoning 6107 字  ctok 3711
++  //     · reasoning_effort=none  13.4s  content 1554 字  reasoning    0 字  ctok  741
++  //   耗时 -74%、token -80%，而**产出更好**：思考版第 4 步把"取 node 版本"绕成
++  //   file-read C:\Program Files\nodejs\package.json（实测读失败），关思考版直接写 node -v（实测成功）。
++  //   契约是"把用户的话翻译成结构化 JSON"，不是难题推理，那 6000 字思考纯属自嗨。
++  //   只对 qwen 生效：别的模型未测过这个字段，乱传可能 400，绝不赌。
++  if (noThink && String(model || '').toLowerCase().includes('qwen')) body.reasoning_effort = 'none';
+   for (let attempt = 0; attempt <= RETRY_DELAYS.length; attempt += 1) {
+     const ac = new AbortController();
+-    const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
++    const timer = setTimeout(() => ac.abort(), timeoutFor(model));
+     try {
+       const r = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: ac.signal });
+       if (!r.ok) {
+@@ -87,6 +110,14 @@ async function callRole({ baseURL, apiKey, model, system, user, temperature = 0.
+       if (!txt) { if (diag) diag.reason = 'empty'; return null; }
+       return txt;
+     } catch (e) {
++      // 超时（自家 ac.abort 造成）**不重试**：那不是网络抖动，是模型真的要这么久。
++      // 重发只会把"等 100 秒"变成"等 200 秒 + 双倍计费"，而诊断信息还写着 threw 让人以为是网络问题。
++      // 如实失败（diag.reason='timeout'）比沉默地再赌一次更有用 —— 上层据此能报"甲没答上来"。
++      const _aborted = !!(e && (e.name === 'AbortError' || e.code === 'ABORT_ERR'));
++      if (_aborted) {
++        if (diag) { diag.reason = 'timeout'; diag.timeoutMs = timeoutFor(model); diag.model = model; }
++        return null;
++      }
+       if (attempt < RETRY_DELAYS.length) {
+         await new Promise((res) => setTimeout(res, RETRY_DELAYS[attempt]));
+         continue;
+@@ -227,7 +258,7 @@ async function buildContract({ baseURL, apiKey, model, userText, identity, histo
+   if (history) parts.push('【最近对话（供理解指代，不作为需求）】\n' + clip(history, 1500));
+   parts.push('【用户这一轮的原话（需求的唯一权威来源）】\n' + clip(userText, 3000));
+   parts.push('\n请把这句原话翻译成「需求 + 方案」JSON。');
+-  const txt = await callRole({ baseURL, apiKey, model, system: INTAKE_SYSTEM, user: parts.join('\n\n'), temperature: 0.1, diag });
++  const txt = await callRole({ baseURL, apiKey, model, system: INTAKE_SYSTEM, user: parts.join('\n\n'), temperature: 0.1, diag, noThink: true });
+   const j = txt ? parseJsonLoose(txt) : null;
+   if (!j || typeof j !== 'object' || !j.goal) return { ok: false, contract: null, text: '', diag };
+   const contract = {
