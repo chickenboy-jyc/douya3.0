@@ -12659,6 +12659,32 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
               });
             } else {
               planAcked = true;
+              // ★★ 2026-12-10【用户点了「确认计划」= 执行授权，必须真正落到闸门】
+              //
+              // 要钉住的缺陷（真实 trace 铁证 task_mxd380ye_lem819，13 次 gate 拦截）：
+              //   本仓已有三处「因用户答复而升级授权」的登记点 —— 用户给素材(:12400)、
+              //   用户答完澄清(:12564)、历史轮已澄清(:12445)，三处都做了
+              //   `intentMode = INTENT_MODE.EXECUTE`。**唯独「用户确认计划」这一处漏了**：
+              //   只设了局部的 `planAcked = true`，而真正拦人的闸门读的是 `intentMode`
+              //   （`isSkillAllowed(name, intentMode)`）。
+              //
+              //   两套授权状态就此不一致：
+              //     · CONFIRM 档的门：已放行（planAcked = true）
+              //     · intent 闸门   ：仍锁着（intentMode 还是 QUESTION）
+              //   实测（纯函数、非推断）：`isSkillAllowed('shell-exec','QUESTION')` = {allowed:false}，
+              //   `file-write` 同样 false。⇒ 用户点了头，模型收到「开始执行」这句话，
+              //   然后每一次 shell-exec / file-write 都被拦，只能反复重试；
+              //   13 次之后它如实告诉用户「卡住了，一个文件都没落盘」，用户完全不知道为什么。
+              //
+              //   为什么这属于纯损失、不涉及安全让步：
+              //     「确认计划」是比「给素材」「答澄清」**更强**的一次点头 —— 用户看过了步骤清单
+              //     并按下了确认键。既然那三处都能升级，这一处不升级没有任何安全收益，
+              //     只制造「点了头还不干活」的死循环（正是 gateDirective 头注里记的那场老病）。
+              //   代价面不变：升级后仍受 confirm 门、工具熔断、交付自检等其余闸约束。
+              intentMode = INTENT_MODE.EXECUTE;
+              deliveryAuthGranted = true;   // 交付授权：用户确认了计划 ⇒ 这就是授权
+              lastExecGrantedAt.set(ownerKeyOf(payload), Date.now());
+              console.log('[intent] 用户已确认计划 ⇒ 本轮升级为「实际执行」，会改动环境的技能改由放行');
               conversation.push({
                 role: 'tool',
                 tool_call_id: tc.id,
