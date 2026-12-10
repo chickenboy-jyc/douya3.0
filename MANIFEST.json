@@ -11,8 +11,8 @@
         "kind": "asar",
         "inner": "src/main/backend.js"
       },
-      "sha256": "e5f884a34d54e2f6fa10bfe958b81092e5385e3de06cb6c0692dbd60d30bd2f3",
-      "bytes": 1063133,
+      "sha256": "05a9d6340e16932b5823bf3dbdcb5b5ad5c111ad74e16d908a658fb69cb3d85f",
+      "bytes": 1065524,
       "baseline": {
         "sha256": "ac8ca6d73898858ae5dbe9ef51931da8206d4a1f2b14aff9a6cd7076e6a4eeed",
         "bytes": 1058031
@@ -74,6 +74,18 @@
         "sha256": "bf2221b55d266c3dd8470830eac6a447fc848e380e4998b4daa0f23c4a2aa304",
         "bytes": 1471
       },
+      "added": false
+    },
+    {
+      "id": "role-agents",
+      "patch": "patches/roleAgents.js",
+      "target": {
+        "kind": "asar",
+        "inner": "src/main/roleAgents.js"
+      },
+      "sha256": "92fcac71b284c8ee7af62cece6457fe05ec4a9d451fc2ec4e791388f6c3fbbaa",
+      "bytes": 48635,
+      "baseline": null,
       "added": false
     }
   ],
