@@ -28,8 +28,12 @@ if (!TOKEN && !DRY) {
   process.exit(2);
 }
 
-// 只推这些，绝不推 .bak / 临时目录
-const FILES = [
+// 只推这些，绝不推 .bak / 临时目录。
+// ★ 2026-12-10【别再手写清单】原来 patches/ 与 diffs/ 是硬编码逐个列出的，
+//   新增一个补丁就得记得改这里 —— 实测漏了 patches/intentGate.js 和三个 diff，
+//   GitHub 台账只记了 18 个文件里的旧 18 个，等于台账本身在漂移（这正是这张表存在的目的反面）。
+//   改成按目录自动扫描：目录里有什么就推什么，永不遗漏。
+const FIXED = [
   'README.md',
   'CHANGELOG.md',
   'MANIFEST.json',
@@ -38,17 +42,21 @@ const FILES = [
   'verify-installed.mjs',
   'rollback.mjs',
   'push-to-github.mjs',
-  'patches/backend.js',
-  'patches/taskTrace.js',
-  'patches/roleAgents.js',
-  'patches/index.html',
-  'patches/trace-replay.html',
-  'patches/skills-file-write-run.js',
-  'diffs/backend-llmtest.diff',
-  'diffs/file-write-bom-security.diff',
-  'diffs/roleAgents-constraints.diff',
-  'diffs/backend.diff',
+  'apply-patch.mjs',
 ];
+const SCAN_DIRS = ['patches', 'diffs'];
+const scanned = [];
+for (const d of SCAN_DIRS) {
+  const abs = path.join(ROOT, d);
+  if (!fs.existsSync(abs)) continue;
+  for (const f of fs.readdirSync(abs)) {
+    if (f.startsWith('.') || /\.(bak|tmp|log)$/i.test(f)) continue;
+    const st = fs.statSync(path.join(abs, f));
+    if (st.isFile()) scanned.push(d + '/' + f);
+  }
+}
+// 去重并按固定顺序在前、扫描结果在后（保证先后两次推送的 diff 最小）
+const FILES = [...new Set([...FIXED, ...scanned.sort()])];
 
 const exist = FILES.filter((f) => fs.existsSync(path.join(ROOT, f)));
 const missing = FILES.filter((f) => !fs.existsSync(path.join(ROOT, f)));
