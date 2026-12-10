@@ -40,11 +40,14 @@ const FILES = [
   'push-to-github.mjs',
   'patches/backend.js',
   'patches/taskTrace.js',
+  'patches/roleAgents.js',
   'patches/index.html',
   'patches/trace-replay.html',
   'patches/skills-file-write-run.js',
   'diffs/backend-llmtest.diff',
   'diffs/file-write-bom-security.diff',
+  'diffs/roleAgents-constraints.diff',
+  'diffs/backend.diff',
 ];
 
 const exist = FILES.filter((f) => fs.existsSync(path.join(ROOT, f)));
