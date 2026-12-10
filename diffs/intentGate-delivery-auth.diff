@@ -1,0 +1,44 @@
+diff --git a/C:/Users/KJMM-2~1/AppData/Local/Temp/intentGate.orig.js b/patches/intentGate.js
+index 5c20385..053b6a1 100644
+--- a/C:/Users/KJMM-2~1/AppData/Local/Temp/intentGate.orig.js
++++ b/patches/intentGate.js
+@@ -1151,6 +1151,39 @@ const DELIVERY_AUTH_REASONS = new Set(['explicit-execute', 'imperative-request']
+ // 是为了不改动 unit-auth-gate 的 RC-AU1 变异锚点（那行文字是那条反控的判据本体）。
+ DELIVERY_AUTH_REASONS.add('artifact-save');
+ 
++// ★★ 2026-12-10【三个「造物型 EXECUTE」reason 被授权门漏认】（真机实测，非推测）
++//
++// 要钉住的缺陷：`classifyIntent` 有三条分支明确返回 `mode: MODE.EXECUTE`，而且它们的**准入条件
++// 本身就是**「用户点名了要造一个东西」；但交付授权门的白名单里从来没有它们 ⇒
++// 「分类器说这是执行」与「授权门说用户没授权」两套状态再次打架（与 planAck 那次同族）。
++//
++// 真机实测（`node -e` 直接喂纯函数，appVersion 0.21.67 的生效包）：
++//   「帮我在工作区建一个项目文件夹…里面放三个文件：会议记录.md、本周方案.md、客户名单.csv」
++//        classifyIntent → {mode:'EXECUTE', reason:'named-file'}          isDeliveryAuthorized → ok:false
++//   「建一个 a.txt，内容 hello」
++//        classifyIntent → {mode:'EXECUTE', reason:'named-file'}          isDeliveryAuthorized → ok:false
++//   「把两份内容合并成 all.txt」/「整理成一张表」/「汇总成一份报表」
++//        classifyIntent → {mode:'EXECUTE', reason:'deliverable-kind'}    isDeliveryAuthorized → ok:false
++//   「把表格标红，有没有办法」
++//        classifyIntent → {mode:'EXECUTE', reason:'office-delivery'}     isDeliveryAuthorized → ok:false
++//
++// 后果（trace task_mxhf7mxy_ghhcuq 是活证据）：用户那句「建三个文件」是最直白的授权，
++// 第一次 file-write 仍被「新建交付物授权」门拦掉一次（gate_report 里 forever 留着 `blocked:1`），
++// 白烧一轮 token；而这三个分支的注释里反复写着同一句设计意图 ——
++// 「写文件被授权门拦下 ⇒ 用户拿到『系统不给写文件权限』这种错归因」。
++//
++// 为什么加进来**不放松安全**：
++//   · 三条分支都排在 ① 否定执行之后 ⇒ 「不要写 a.txt」在 ① 就 return explicit-no-execute（实测仍 BLOCK）；
++//   · 各自自带造物证据：named-file = 派活动词 + **显式带扩展名**的文件名；
++//     deliverable-kind = 造物动词 + 产物种类名词（且 CAUSE_INQUIRY_RE 已排除"问成因/怎么办"）；
++//     office-delivery = 交付动作 + 疑问词共存（它的存在理由就是"别被疑问词降档"）；
++//   · `default-execute`（"什么都没找到"的兜底档）**仍然不在白名单**——那正是 2026-11-11 事故里
++//     「用户只回了一句『第一个是皇空8』，模型就造了个 7.6KB 交付物」的那一档，不许借此放宽。
++// 与 `artifact-save` 同样用 `.add()` 而不是改上面的字面量：保住 RC-AU1 的变异锚点。
++DELIVERY_AUTH_REASONS.add('named-file');
++DELIVERY_AUTH_REASONS.add('deliverable-kind');
++DELIVERY_AUTH_REASONS.add('office-delivery');
++
+ /**
+  * 「动词 + 量词」/「动词 + 一下」= 要动手。授权门用它兜住最朴素的派活
+  * （详见 isDeliveryAuthorized 里的长注释）。
