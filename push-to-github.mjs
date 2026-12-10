@@ -44,7 +44,7 @@ const FIXED = [
   'push-to-github.mjs',
   'apply-patch.mjs',
 ];
-const SCAN_DIRS = ['patches', 'diffs'];
+const SCAN_DIRS = ['patches', 'diffs', 'gates'];
 const scanned = [];
 for (const d of SCAN_DIRS) {
   const abs = path.join(ROOT, d);
