@@ -661,7 +661,7 @@ function replay(taskId, options) {
     badLines: Number(rd.badLines) || 0, eventCount: 0,
     meta: {}, rounds: [], globals: [], clues: [],
     summary: { turns: 0, llmCalls: 0, toolCalls: 0, failedTools: 0, gates: 0,
-      tokens: { prompt: 0, completion: 0, total: 0 }, terminal: null, end: null },
+      tokens: { prompt: 0, completion: 0, total: 0 }, terminal: null, end: null, closeout: null },
   };
   if (!rd.exists || !Array.isArray(rd.events) || !rd.events.length) return out;
 
@@ -688,6 +688,57 @@ function replay(taskId, options) {
   };
   out.summary.terminal = term ? briefOf(term) : null;
   out.summary.end = endEv ? briefOf(endEv) : null;
+
+  // ★ 2026-12-10【僵尸任务装成正常完成 ⇒ 回放答不出"这次到底跑完了没"】
+  //   实测（traces/teethstrict-d33fac2d.jsonl，279 事件）：无 terminal、无 task_end，
+  //   末条事件是 `loop-unit-begin`（进程在单元开头被杀，连收尾都来不及写）。
+  //   而回放读数只有「耗时 302.3s / 17 轮 / 工具 8 / 失败 0 / 闸门 1」——
+  //   和使用者心里的"任务正常跑完了"几乎同形。他去回放是为了搞清为什么没结果，
+  //   结果回放告诉他一切正常。**回放撒谎比不回放更贵。**
+  //
+  //   判据分三层，宁可说"不知道"，也不许把「还在跑」说成「已经死了」：
+  //     ① 有 terminal / task_end ⇒ finished（真收尾）
+  //     ② 没有收尾记录 + 调用方给得出「这个 taskId 还在本进程跑吗」⇒ 直接信运行表
+  //        （runningTasks 是本进程内唯一真源：set 在任务入口，delete 在 finally）
+  //     ③ 拿不到运行表（CLI 直调）⇒ 退化成时间兜底，闲置不足 3 分钟只说 unknown
+  //   3 分钟这个阈值不是拍的：今天实测甲（qwen3.7-max）单次契约调用就有 46.9s，
+  //   加上重试与工具串行，一次长调用期间 100~180s 没有新事件属正常。
+  const isAlive = typeof opts.isAlive === 'function' ? opts.isAlive : null;
+  const nowMs = Number(opts.nowMs) || Date.now();
+  let closeout;
+  if (term || endEv) {
+    closeout = {
+      state: 'finished', label: '已收尾',
+      hint: '',
+    };
+  } else {
+    let alive = null;
+    if (isAlive) { try { alive = !!isAlive(taskId); } catch { alive = null; } }
+    const idleMs = nowMs - (Number(last.ts) || 0);
+    if (alive === true) {
+      closeout = {
+        state: 'running', label: '仍在运行（当前快照）',
+        hint: '回放时这个任务还在跑，没有收尾记录是正常的。下面是此刻的快照，不是最终结果；'
+          + '等它结束后再回放一次才看得到结论。',
+      };
+    } else if (alive === false || idleMs > 180000) {
+      closeout = {
+        state: 'abandoned', label: '中途退出（没有收尾记录）',
+        hint: '豆芽在任务中途退出了（关窗、任务管理器结束进程，或崩溃）。'
+          + '下面的内容只到最后一刻，结论和已写出的文件都不保证完整；'
+          + '「失败工具 0」不代表没出错，只代表退出前没有工具报错。',
+      };
+    } else {
+      closeout = {
+        state: 'unknown', label: '无收尾记录（不确定是否仍在执行）',
+        hint: '拿不到运行状态：可能刚被中断，也可能仍在执行。'
+          + '过几分钟再回放一次，若仍是这幅样子（末条事件不变），那就是中断了。',
+      };
+    }
+  }
+  out.meta.lastEventTs = Number(last.ts) || 0;
+  out.meta.closeout = closeout;
+  out.summary.closeout = closeout.state;
 
   const byTurn = new Map();
   const roundOf = (turn) => {
@@ -789,8 +840,28 @@ function replay(taskId, options) {
     addClue('high', 'terminal-not-complete', Number(out.summary.terminal.seq) || 0, -1,
       '终态不是 COMPLETE：' + (out.summary.terminal.reason || ''), out.summary.terminal.facts);
   }
+  // 没有收尾记录这件事必须排在最前：它是这次回放的前提，其余线索都只在"任务真的跑完"时才可信。
+  // seq 取末条事件的序号（不是时间戳）：点线索要能跳到那条事件，时间戳既跳不过去也是一串天书。
+  const lastSeq = Number(last.seq) || 0;
+  if (out.meta.closeout && out.meta.closeout.state === 'abandoned') {
+    addClue('high', 'no-closeout', lastSeq, -1,
+      out.meta.closeout.hint,
+      { lastEventKind: String(last.kind || ''), idleSinceLastEventMs: nowMs - (Number(last.ts) || 0) });
+  } else if (out.meta.closeout && out.meta.closeout.state === 'running') {
+    addClue('mid', 'still-running', lastSeq, -1,
+      '以下是当前快照，不是最终结果：等任务结束后再回放一次才看得到结论', null);
+  } else if (out.meta.closeout && out.meta.closeout.state === 'unknown') {
+    addClue('mid', 'no-closeout-unknown', lastSeq, -1,
+      out.meta.closeout.hint, null);
+  }
   const rank = { high: 0, mid: 1, low: 2 };
-  out.clues = clues.sort((a, b) => (rank[a.level] - rank[b.level]) || (a.seq - b.seq));
+  // 「任务没有收尾」必须钉在第一条：它是整份回放的前提。
+  // 其余线索（闸门、工具失败、重复调用）都只在"任务真的跑完了"时才可信；
+  // 让人先读完一堆细节再发现"原来是断的"，等于把最重要的信息埋掉。
+  // 注意不能靠 seq 排：这条的 seq 是"最后一条事件的时间戳"，天然比闸门的 seq 26 大得多。
+  const pinned = (c) => (c && c.type === 'no-closeout' ? 0 : 1);
+  out.clues = clues.sort((a, b) =>
+    (pinned(a) - pinned(b)) || (rank[a.level] - rank[b.level]) || (a.seq - b.seq));
   return out;
 }
 
@@ -808,10 +879,15 @@ function replayText(rp, options) {
     L.push('会话 ' + (r.meta.sessionId || '-') + ' | 模型 ' + (r.meta.model || '-')
       + ' | 耗时 ' + (r.meta.durationMs / 1000).toFixed(1) + 's');
     const s = r.summary;
-    L.push('终态：' + ((s.terminal && s.terminal.state) || '-')
+    const _co = (r.meta && r.meta.closeout) || null;
+    L.push('收尾：' + ((s.terminal && s.terminal.state) || (_co && _co.label) || '未记录')
       + ' | 轮次 ' + s.turns + ' | LLM ' + s.llmCalls + ' | 工具 ' + s.toolCalls
       + '（失败 ' + s.failedTools + '）| 闸门 ' + s.gates
       + ' | token ' + s.tokens.total + '（prompt ' + s.tokens.prompt + ' / completion ' + s.tokens.completion + '）');
+    if (_co && _co.state && _co.state !== 'finished' && _co.hint) {
+      // 纯文本输出，markdown 的 ** 会原样露出来，去掉。
+      L.push('⚠ ' + _co.label + ' — ' + String(_co.hint).replace(/\*\*/g, ''));
+    }
     L.push('');
     L.push('## 线索（hint，结论请自己下）');
     if (!r.clues.length) L.push('(无)');
