@@ -1,0 +1,100 @@
+diff --git a/C:/Users/kjmm-26050601/AppData/Local/Temp/backend.prev.js b/patches/backend.js
+index bb58758..c180826 100644
+--- a/C:/Users/kjmm-26050601/AppData/Local/Temp/backend.prev.js
++++ b/patches/backend.js
+@@ -9670,6 +9670,34 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：
+   // 已自动结束本次请求」，后端其实还在跑、成果已经生成，但没人接（实测：图片插 PPT 就是这样丢的）。
+   // 这里按 15s 补一条**任务级**心跳，覆盖工具执行期。重复发心跳对前端无害（它只重置计时器）。
+   // 生命周期：与下面这个 try 严格配对 —— 在 try 之前起、在 finally 第一行清（不随轮次重建）。
++  // ★ 2026-12-10【长阶段守卫】实测：一次真实任务 120 秒，其中甲的两个调用占掉 105 秒
++  //   （buildContract 85.4s + verifyAndTranslate 20.1s，trace task_mxhfebpl_7tk0hv），
++  //   真正干活只有 8 秒。而这段时间界面上一个字都不动 —— 只有下面 15s 一次的保活心跳
++  //   thinking:false，前端 `hm(!!xt.thinking)` 还会把它读成"没在思考"，等于反着说话。
++  //   老板的原话是"给办公室里的笨蛋用的"：慢可以，但不能不交代。
++  //   机制：进长阶段前 sendLongPhase() 报一次「在干什么」，之后每次心跳顺手把「已等 N 秒」
++  //   刷进 label；阶段结束 clearLongPhase()。前端 phase 分支直接渲染 label（dist 已核），
++  //   所以不需要动任何前端代码。
++  let _longPhase = null;
++  let _longTimer = null;
++  const sendLongPhase = (phase, label, progress) => {
++    _longPhase = { phase, label, progress, since: Date.now() };
++    try { send({ type: 'phase', phase, label, progress }); } catch { /* 连接已断 */ }
++    // 独立 5s 计时器，不寄生在 15s 任务心跳上。理由：心跳与阶段起点相位对不上，
++    // 实测验收段 22 秒里一次都没刷到（66.8s 起、心跳落在 75.1s 时只等了 8.3 秒，被阈值挡掉）。
++    // 挂在心跳上就得靠运气，挂在阶段自己身上才是确定的。
++    if (_longTimer) { clearInterval(_longTimer); _longTimer = null; }
++    _longTimer = setInterval(() => {
++      if (!_longPhase) return;
++      const w = Math.round((Date.now() - _longPhase.since) / 1000);
++      try { send({ type: 'phase', phase: _longPhase.phase, label: _longPhase.label + '，已等 ' + w + ' 秒', progress: _longPhase.progress }); } catch { /* 连接已断 */ }
++    }, 5000);
++    if (_longTimer.unref) _longTimer.unref();
++  };
++  const clearLongPhase = () => {
++    _longPhase = null;
++    if (_longTimer) { clearInterval(_longTimer); _longTimer = null; }
++  };
+   const taskHeartbeat = setInterval(() => {
+     try { send({ type: 'heartbeat', thinking: false }); } catch { /* 连接已断：忽略，勿让心跳打断任务 */ }
+   }, 15000);
+@@ -9731,6 +9759,8 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：
+         ? ('【最初的需求（前几轮提的，是需求的权威来源）】\n' + clip(_origAskText, 2200)
+           + '\n\n【用户对开工前确认的回答（就是本轮这句，可能很短）】\n' + clip(intentText, 1200))
+         : intentText;
++      // 甲定契约是整轮最长的静默段（实测 85 秒）：先告诉用户"在干什么"，再进去等。
++      sendLongPhase('contract', '正在理清你要什么', 8);
+       const _built = await roleAgents.buildContract({
+         baseURL: commBaseURL, apiKey: commApiKey, model: commModel,   // 甲：独立通道（未配则沿用乙，仅换模型）
+         userText: _intakeText,
+@@ -9754,6 +9784,7 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：
+           } catch { return null; }
+         })(),
+       });
++      clearLongPhase();   // 甲已说完（或失败）⇒ 后面走方案展示/落盘，不该再显示"在理清需求"
+       if (_built && _built.ok && _built.contract) {
+         demandContract = _built.contract;
+         // ★★ 2026-12-10【授权归甲，不归正则】══════════════════════════════════════════
+@@ -9826,6 +9857,9 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：
+         try { taskTrace.record(taskId, 'role/intake', { ok: false, model: commModel, reason: (_built && _built.diag && _built.diag.reason) || 'fallback', separateChannel: commSeparateChannel, baseHost: (commBaseURL || '').replace(/^https?:\/\//, '').split('/')[0], diag: _built && _built.diag }); } catch { /* 旁路 */ }
+       }
+     } catch (_e) {
++      // 甲抛异常也必须收回长阶段，否则 15s 心跳会一直报「正在理清你要什么，已等 300 秒」——
++      // 那就不是安抚，是骗人（比不说话更糟）。
++      clearLongPhase();
+       try { taskTrace.record(taskId, 'role/intake', { ok: false, reason: 'threw', error: clip(String((_e && _e.message) || _e), 140) }); } catch { /* 旁路 */ }
+     }
+   }
+@@ -11849,6 +11883,8 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：
+               '\n【纪律】以上只有"磁盘实物探针"和"客观运行读数"是证据。其余是它自己的说法，不要据此判断成败。',
+             ].join('\n');
+             const _commDiag = {};
++            // 甲验收也是静默段（实测 20 秒）：同样先报一句，再进去等。
++            sendLongPhase('verify', '正在自检成果', 90);
+             const _commAudit = await roleAgents.verifyAndTranslate({
+               baseURL: commBaseURL, apiKey: commApiKey, model: commModel,   // 甲：独立通道（未配则沿用乙，仅换模型）
+               contract: demandContract || taskGoal,
+@@ -11859,6 +11895,7 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：
+               terminalState,
+               diag: _commDiag,
+             });
++            clearLongPhase();   // 甲已给结论（或空响应）⇒ 立刻收回"在自检"，交给下面真正的收尾事件
+             if (_commAudit) {
+               commFinalReport = roleAgents.renderAuditReport(_commAudit) || '';
+               commAuditOk = _commAudit.success === true;
+@@ -11939,6 +11976,7 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：
+               try { taskTrace.record(taskId, 'agentA/verify', { model: commModel, ok: false, reason: 'null-response', separateChannel: commSeparateChannel, baseHost: (commBaseURL || '').replace(/^https?:\/\//, '').split('/')[0], diag: _commDiag }); } catch { /* 旁路 */ }
+             }
+           } catch (_e) {
++            clearLongPhase();   // 同上：验收抛异常也不许留着"正在自检"的假横幅
+             commVerifyGap = { reason: 'threw', detail: clip(String((_e && _e.message) || _e), 140) };
+             try { taskTrace.record(taskId, 'agentA/verify', { model: commModel, ok: false, error: clip(String((_e && _e.message) || _e), 140) }); } catch { /* 旁路 */ }
+           }
+@@ -13229,6 +13267,8 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：
+     // 先清任务级心跳（2026-10-21）：它是 setInterval，不清就会在任务结束后继续往死连接里写，
+     // 把进程句柄一直吊着（长跑后端会累积成泄漏）。放在 finally 第一行，任何出口都必然执行到。
+     if (taskHeartbeat) clearInterval(taskHeartbeat);
++    // 长阶段计时器同族，任何出口都要清（否则它每 5 秒往死连接里写一次，句柄吊着不放）。
++    clearLongPhase();
+     // ── 执行单元 ⑪ loop-finally（形态 P）──────────────────────────────────────
+     // 形态 P 不是偷懒：它**本身就在 finally 里**，再套一层 try/finally 只会得到
+     //   「finally 里抛错顶替原异常」的同一个坑（见 terminal 那段）。
