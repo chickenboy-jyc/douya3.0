@@ -1,0 +1,5 @@
+# 这些补丁文件按字节比对（verify-installed.mjs 用 sha256 核对生效环境），
+# 换行是内容的一部分：roleAgents.js 内是 LF、backend.js 内是 CRLF，混用会改变哈希。
+# 必须禁止 git 做换行转换，否则 commit 时 CRLF→LF，远端 raw 与 MANIFEST 记录的 sha 对不上，
+# Linux/Mac clone（autocrlf=false）会 verify 误报漂移。
+* -text
