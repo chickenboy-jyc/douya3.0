@@ -751,7 +751,7 @@ function namesWritableFile(text) {
 // 与 namesWritableFile 的分工：那个认"点名了文件名"（更硬），这个认"只说了要什么东西"（更宽）。
 //   两条都挂在同一个函数族里，谁都不许在别处另写一套正则（本仓反复踩过的坑）。
 const KIND_BUILD_VERB_RE = /(整理|汇总|统计|合并|拼接|拼成|替换|做成|写成|导出|导成|生成|输出|建|创建|新建|写|弄|做|存成|存为|落盘)/;
-const DELIVERABLE_KIND_RE = /(表格|一张表|清单|名单|报表|明细|台账|汇总表|图表|报告|文档|方案|简历|周报|日报|PPT|ppt|Excel|excel|Word|word|csv|xlsx?|docx?|pdf|md|html|网页|网站|代码|脚本|程序|小程序)/;
+const DELIVERABLE_KIND_RE = /(表格|一张表|清单|名单|报表|明细|台账|汇总表|图表|报告|文档|方案|简历|周报|日报|PPT|ppt|Excel|excel|Word|word|csv|xlsx?|docx?|pdf|md|html|网页|网站|代码|脚本|程序|小程序|游戏|贪吃蛇|俄罗斯方块|消消乐|扫雷|弹球|射击|塔防|跑酷|小游戏|可执行|安装包|桌面程序)/;
 /**
  * 这句话是不是「要一份产物」的指令（没点名文件名，但点名了产物种类）。
  * @param {string} text
@@ -786,6 +786,15 @@ const KIND_BY_WORD = [
   ['image', /(图片|截图|照片|配图|海报|png|jpe?g|gif|webp)/i],
   ['web', /(网页|网站|页面|html?)/i],
   ['pdf', /pdf/i],
+  // ★ 2026-12-11【app·可运行程序】：原来这张表只有 sheet/slide/image/web/pdf/doc/code ——
+  //   **没有任何一类装得下"能双击打开的游戏 / 桌面程序"**。实测（Godot 那轮）：
+  //   用户要「3D 真人 CS 游戏」，needDeliverableKinds() 返回 [] ⇒ 7 次 kindGate 全 kindOk:true
+  //   ⇒ 一份编译报错日志和一个能跑的游戏，在这套判据上**完全等价**。
+  //   扩展名必须同时收下打包产物(exe/msi/zip)与网页小游戏(html)，否则单文件 H5 游戏会被判缺产物。
+  // ★ M10：补常见小游戏名 —— 用户说的是「贪吃蛇做一个 3D的」，全句没有"游戏"二字，
+  //   M9 加的词表一条都不命中 ⇒ deliverableKinds()=[] ⇒ kindGate 对任何扩展名都放行。
+  //   （名字是游戏名的常识映射，不是猜意图：贪吃蛇就是游戏，这件事不需要问用户。）
+  ['app', /(游戏|贪吃蛇|俄罗斯方块|消消乐|扫雷|弹球|接球|射击|塔防|跑酷|打怪|小游戏|可执行|安装包|桌面应用|桌面程序|双击(?:能|可)?打开|客户端程序|\bexe\b|\bmsi\b|\bapk\b|\bdmg\b|fps|rpg)/i],
   // doc 分硬/软两档（见 deliverableKinds 里的取舍）：硬档是"明确的文档扩展名/文档二字"，
   //   软档是"报告/周报/方案"这类**既可能是产物、也常是输入物**的词 ——
   //   实测「把周报汇总成 PPT」：周报是原料、PPT 才是产物，按软档硬算会得出 doc+slide 两类都要，
@@ -804,6 +813,8 @@ const KIND_EXTS = {
   pdf: ['pdf'],
   doc: ['docx', 'doc', 'md', 'markdown', 'txt', 'rtf'],
   code: ['js', 'mjs', 'cjs', 'ts', 'py', 'json', 'go', 'sh', 'c', 'cpp', 'java'],
+  // app 的「长什么样」：打包产物 + 单文件网页游戏都算（.txt/.md 一律不算，这正是本次事故的缺口）。
+  app: ['exe', 'msi', 'pck', 'apk', 'dmg', 'pkg', 'html', 'htm', 'zip'],
 };
 /**
  * 单纯**归类**：这段话里出现的是哪几类东西。不做"是不是在派活"的判断。
@@ -1351,7 +1362,27 @@ function planAuthGate(o) {
   //   ⚠️ 方向说明：范围**只扩大、不放宽** —— 进本表只是"不再早退"，
   //   下面四条旁路（覆盖已有 / 只拦一次 / 已点头 / 本轮派活）一条都没动。
   if (!isProducerSkill(name, c.params)) return pass('not-producer-skill');
-  if (c.pathExists === true) return pass('overwrite-existing');
+  // ★ 2026-12-11【M3 · 补 D2 覆盖洞】原样是 `return pass('overwrite-existing')` —— 静默放行，
+  //   不判归属、不判备份，全程没有任何一道门说话（图纸 D2 的明文漏洞）。
+  //   这里仍**不阻塞**（图纸 L3 是默认型提问、不阻塞，改成 blocked 反而是 L4 行为，违背图纸纪律），
+  //   但不再沉默：带上显式信号，让 trace 与下游能分清"新建"与"覆盖已有"。
+  //   真正的"先备份再改"动作在 file-write 技能层 backupIfOverwriting() 落盘兜底 ——
+  //   判据层负责说清事实，执行层负责不造成损失，两层各司其职。
+  //   hasBackup / inLedger 由调用方喂；两者任一为真 ⇒ 备份义务已履行，否则标记 needs-backup。
+  if (c.pathExists === true) {
+    const backupDone = c.hasBackup === true || c.inLedger === true;
+    const p = pass(backupDone ? 'overwrite-existing:backup-known' : 'overwrite-existing:needs-backup');
+    p.overwrite = true;
+    p.backupRequired = !backupDone;
+    p.event = {
+      gate: 'overwrite',
+      skill: name,
+      target: String(c.target == null ? '' : c.target),
+      backupRequired: !backupDone,
+      reason: p.reason,
+    };
+    return p;
+  }
   if (c.alreadyBlocked === true) return pass('already-blocked-once');
   if (c.alreadyGranted === true) return pass('granted-by-answer');
 

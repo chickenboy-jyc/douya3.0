@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-10T13:14:04.486Z",
+  "generatedAt": "2026-12-11T19:23:33Z",
   "app": "douya-claw",
   "note": "sha256 为补丁文件内容哈希；verify-installed.mjs 用它比对生效环境，任何不一致都说明发生漂移。appVersion 用于发现「软件被自动更新过」——升级会整体替换 app.asar，补丁必然丢失。",
   "entries": [
@@ -11,8 +11,8 @@
         "kind": "asar",
         "inner": "src/main/backend.js"
       },
-      "sha256": "975aecaf56808c5653e9f5b21e238d8539b5e7acffea8519dcfcad82cadf9819",
-      "bytes": 1090105,
+      "sha256": "98786e378b5fbbea9b8192ac43b5af3e816e5264d44bf63fc8378961deac847c",
+      "bytes": 1135869,
       "baseline": {
         "sha256": "ac8ca6d73898858ae5dbe9ef51931da8206d4a1f2b14aff9a6cd7076e6a4eeed",
         "bytes": 1058031
@@ -68,8 +68,8 @@
         "kind": "file",
         "path": "resources/skills/file-write/run.js"
       },
-      "sha256": "fe6caae16af53c87f27a940e54ef4177f3eaefcf3ff4f87856fc09f922248a97",
-      "bytes": 3603,
+      "sha256": "5e45ca2781e75d5b28675c42ca0e73e867dda87d027a3d8c626d88cdc4defad3",
+      "bytes": 5915,
       "baseline": {
         "sha256": "bf2221b55d266c3dd8470830eac6a447fc848e380e4998b4daa0f23c4a2aa304",
         "bytes": 1471
@@ -83,8 +83,8 @@
         "kind": "asar",
         "inner": "src/main/roleAgents.js"
       },
-      "sha256": "855c8efcbea5c2fbc6f430b7b0f63f506ccb43146588f6e3d06cbf24a1513a19",
-      "bytes": 51401,
+      "sha256": "0b6b6ecb222c8b5030f04ee86c82b111e7d07580aa22ff98c36b32b24a8671c9",
+      "bytes": 78087,
       "baseline": null,
       "added": false
     },
@@ -95,8 +95,8 @@
         "kind": "asar",
         "inner": "src/main/intentGate.js"
       },
-      "sha256": "7967b7b756728403faa49f1440844d6cbb5d6057f8663a027b12c285d71b3074",
-      "bytes": 104212,
+      "sha256": "a5676ff98d7b613c9fdb8b2b060698b7bdb39699d7378bb43322d48d5069dea9",
+      "bytes": 106893,
       "baseline": {
         "sha256": "2f927c85ce00b23880197e69a2062d38e5909e40af55dc37cb22907f6ee02697",
         "bytes": 101423

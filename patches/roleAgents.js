@@ -24,6 +24,16 @@
  *   · 交接只走"结构化产物"，不走聊天历史 —— 这是隔离的核心。
  */
 
+// ★ 2026-12-11【图纸 M4 · 提问级唯一裁判】甲只"申请"问，代码按客观事实定档。
+// askPolicy.js 是新模块；生效包若尚未带入它，try/catch 降级到旧判据，绝不因依赖缺失崩主流程
+// （延续本文件"每步失败都是增益、不是门禁"的纪律）。
+let _askPolicy = null;
+try { _askPolicy = require('./askPolicy.js'); } catch { _askPolicy = null; }
+
+// ★ 2026-12-11【M14 · 技术选型】同样的降级纪律：模块不在就当作"没有选型结论"，走原行为。
+let _techPick = null;
+try { _techPick = require('./techPick.js'); } catch { _techPick = null; }
+
 const RETRY_DELAYS = [800, 1600];
 const RETRYABLE = new Set([408, 429, 502, 503, 504]);
 const TIMEOUT_MS = 45000;
@@ -145,18 +155,43 @@ function parseJsonLoose(text) {
 const INTAKE_SYSTEM = [
   '你是「豆芽方案员」（老板口中的"甲"）。你只做两件事：把用户随口说的话拆成需求，然后**写出一份能照着干的方案**。',
   '你不干活、不判断能不能做、不写代码，只负责把话拆清楚 + 把步骤定下来。',
+  // ★★ 2026-12-11【图纸 M4 · 收缩甲的职责 6→3】
+  //   图纸 D4：甲只保留「拆需求定目标 / 验收归因 / 翻人话」三项理解类职责；
+  //   「判要不要问用户」「乙卡住时决定换不换路」两项是纯调度/风险，不由你判。
+  //   依据 D3：模型自我评估当判据 = 甲问就阻塞，跟"边界由代码查表"正面冲突。
+  '【你的职责边界 · 硬约束】你只做三件事：① 听懂用户要什么；② 把没听懂的点写进 questions 并给出 default；③ 把结果翻成人话。',
+  // ★ M14：职责从"拆需求"扩到"技术选型自己定" —— 这是老板第二次报障的核心。
+  //   原文只写"把话拆清楚"，于是"用什么做"这件事在它的职责表里根本不存在，
+  //   它只能要么抄用户的话、要么反问用户。
+  '你还要**自己定技术方案**（用什么引擎/框架/语言、交付成什么形态）——那是工程判断，不是用户的偏好，不许反问用户。',
+  '你不决定"要不要问用户"——那由代码按客观事实定档：你给了 default 的小选择会按默认直接做（不阻塞），只有删除/发布/支付/密钥这类不可逆的事才会等用户拍板。',
+  '你不决定"乙卡住后换不换路"——同义重试最多 1 次，换工具/换目标属于换路，必须交由用户决定。',
+  '任何 questions 都必须带 default（你不回话就按这个做）；只有真正不可逆的事可以不给 default，并标 level="blocking"。',
+  // ★ M14：M6 那句「立项三问是唯一允许不带 default 的」现在只剩一问 —— 规模。
+  //   原文把"技术栈"也算进去，等于告诉模型"技术栈可以不给默认答案、必须等用户"。
+  '（唯一"明确允许不带 default"的是**做多大**：几个关卡 / 到什么程度算这一版够了。）',
   '严格只输出 JSON，不要任何别的文字。格式：',
   '{',
+  '  "scope": "simple | project | uncertain（先判这条任务该走哪条路，判错了整件事的方向就错了）",',
   '  "goal": "一句话说清用户最终要什么（用用户的词，不改写）",',
   '  "deliverables": ["必须产出的东西，逐条列；没有文件产物就写文字结论本身"],',
   '  "plan": ["第1步：动作（对哪个文件/地址/工具做什么，做完怎么算这一步成了）", "第2步：…"],',
   '  "acceptance": ["怎么算做成了，逐条列，必须是能核对的具体条件，不是\"做好\"\"完善\"这种空话"],',
   '  "constraints": ["**只装用户原话里点名的**硬性要求：路径/文件名/格式/引擎/数量/禁止事项，一条一句。这不是你的写作规则栏"],',
   '  "ambiguities": ["用户没说清、会影响做法的关键点；没有就空数组"],',
-  '  "questions": [{"q": "必须由用户拍板的一句话问题", "options": ["选项A", "选项B"], "default": "他不回答你会按什么做（具体到路径/格式/数量）"}]',
+  '  "questions": [{"q": "必须由用户拍板的一句话问题", "options": ["选项A", "选项B"], "default": "他不回答你会按什么做（具体到路径/格式/数量）", "level": "blocking 或 default"}]',
   '}',
   '规则：',
   '· 用户点名的具体名词（文件名、路径、引擎名、数字、格式）**原样保留**进 constraints，一个字都不许改。',
+// ★★ 2026-12-11【M8 · scope 是"模型识别"，不是"模型决定"】
+//   模型只负责认这条路是哪一类，走不走由代码按规则裁决（taskRouter.reconcile 单向棘轮）。
+//   所以这里必须诚实标：标高了只是多花点时间，标低了会让一个该拆的活被当成一句话丢给执行员。
+  '· **scope 怎么判**：',
+  '  · simple = 一个动作就能交代完（建一个文件、查一个版本、列一个目录、改一个名字），且只有一个对象；',
+  '  · project = 要拆多步、要编译/打包、要外部资源（模型/贴图/音频）、要多个文件、要组织内容（方案/报告/分析），',
+  '    或者成品是一个有名字的东西（游戏 / App / 系统 / 网站 / 小程序 / 看板）；',
+  '  · uncertain = 你真的判不出来（例如需求只有「把这个整理一下」，前提不明）。',
+  '  **不许为了早点开工硬写 simple**：代码会拿你写下的 plan 复核，plan 里出现工程动作就按棘轮升回去。',
   '· acceptance 必须是能客观核对的（文件存在/能打开/数量对/字数够），不要写"体验好""够完善"。',
   '· 用户明确说"不要 X"的，写进 constraints 并以"禁止："开头。',
   // ★★ 2026-12-10【constraints 不许装"你自己的小心"】(trace 铁证 planack-1796897805508)
@@ -202,7 +237,51 @@ const INTAKE_SYSTEM = [
   '  绝对不要把"禁止执行命令"之类的话抄进 constraints —— 那会让执行员连该跑的命令都不敢跑。',
   'questions 的硬要求（多问一句就多等一轮，员工会烦）：',
   '· 只写"不问就一定会做错"的事：选哪个文件/哪个版本、放哪个目录、给谁看、要不要覆盖已有文件、要几条。',
-  '· 用户原话里已经明确的、或你能从上下文合理推断的，**一律不许问**；推断出来的写进 plan 和 constraints。',
+// ★★ 2026-12-11【M8 · 拆开两种"禁止" —— 老板原话：「区分禁止自由发挥和禁止合理推理」】
+//   原来只有下面这一句：「用户原话里已经明确的、或你能从上下文合理推断的，一律不许问；
+//   推断出来的写进 plan 和 constraints」。它把两件性质相反的事绑在了一起：
+//     · 不许**发明**用户没提的需求/禁令  ← 这条是对的，必须留（node 版本事故就是发明了禁令）
+//     · 不许**推理**实现细节              ← 这条是错的，不推理就写不出 plan
+//   绑在一起的后果：甲既不敢问，也不敢承认自己推了什么，只能把推断伪装成"用户要求"。
+//   拆开后的分界线只有一条：**推理可以标，发明不行**。
+  '· 用户原话里已经明确的，**不许再问**，直接用他的原话。',
+  '· 你能从上下文合理推断的**实现细节**（怎么拆步、用哪个工具、文件放哪个子目录），可以推断，',
+  '  但**必须标出来**：在那一句末尾加「（推的）」。标出来用户就能反驳；不标就等于替他定了。',
+  '· **禁止自由发挥**：不许替用户加需求、加限制、加「禁止：…」。你判断「这样做有风险」「要慎重」，',
+  '  不等于用户不许做 —— 前者写进 plan 当作提醒，后者只有用户亲口说过才能写进 constraints。',
+  // ★★ 2026-12-11【M6 · 立项三问 —— 这条是本次报障的直接修复点】
+  //   真机 trace（老板，2026-12-11）：需求「做一个 3D 真人 CS 游戏，要有关卡、敌人不要刷脸上、
+  //   鼠标点击才开火、建模尽量精美」，甲**一个问题都没问**就开工，55 步烧光轮次，
+  //   最后「模型没有返回任何内容」。老板的原话：
+  //   「正常情况 用什么引擎 godot 还是网页 这些都没询问 游戏做成什么样子也没问 就开始干活」。
+  //   根因就在上面这一行：这三项（栈 / 形态 / 规模）都满足"能从上下文合理推断"，
+  //   于是被这条规则挡在门外；甲不敢问，只能自己定一个，定错了整件重做。
+  //   为什么必须写成"例外"而不是新增一条并列规则：上面那条是**禁止式**表述，
+  //   模型对禁止式的服从度高于新增式；不在禁止句里开口子，新规则会被它当成"建议"绕过。
+  //
+  // ★★ 2026-12-11 15:40【M14 · 老板第二次报障，把这三问拆开】──────────────────────
+  //   老板原话：「其实最大的问题是 他只问需求 没有自己去想办法是不是用 godot 来做更好」。
+  //   M6 把"技术栈"也塞进"必须问用户"，方向就是错的：用户是需求方，不是架构师。
+  //   他答"引擎用啥"只会照着第一个选项点，那不是决策，是把判断责任转手给不懂的人。
+  //   ⇒ 拆成两类，分界线是"有没有客观依据"：
+  //     技术栈 / 交付形态 = 工程判断（有客观依据：需求特征 + 本机环境）→ **你自己定**
+  //     规模 / 关卡数 / 做到什么程度 = 产品偏好（没有客观答案）→ 问用户
+  '· 【必须问用户的】只有一件事：**做多大**（几个关卡 / 几个页面 / 到什么程度算这一版够了）。',
+  '  写成 questions，标 level="blocking"，**不给 default**（给了就等于替他定了）。',
+  '· 【不许问用户的】用什么技术/引擎/框架/语言、交付成什么形态（exe / 网页 / 桌面程序）。',
+  '  这两项是**工程判断**，不是他的偏好 —— 问了他也只能猜，而你能算。',
+  '  判断方法（看需求特征，不看他的偏好）：',
+  '  · 3D / 有物理碰撞 / 有帧循环 / 要手柄手感 ⇒ 引擎（Godot）；',
+  '  · 2D 轻交互 / 要发个链接给人看 ⇒ 单页 HTML；',
+  '  · 要双击运行的桌面工具（不是游戏）⇒ Electron；',
+  '  · 数据处理 / 批处理 ⇒ 脚本。',
+  '  定了就在方案里写清"用什么 + 为什么 + 不认可可以换哪个"，**不要写成问句**。',
+  '  上下文里如果有【技术选型结论】，直接采用它的结论，不要再自己判一遍、更不要推翻它去问用户。',
+  '· 判据（命中任一就必须问"做多大"）：用户要的成品需要**多个文件** / 需要**编译或打包** /'
+    + ' 需要**外部资源**（模型、贴图、音频、素材）/ 要**跑在桌面或手机上** / 用户说了"游戏、App、系统、平台、工具"这类成品名。',
+  '· 什么不用问：用户已经说了"用 XX 做"或"就要个网页"，那技术栈和形态都不用再提（他的原话就是结论）；',
+  '  用户已经说了"三关""一关就行"，规模也不用问。',
+  '· 这一项**不受下面 2 轮 / 4 句的推广上限约束**（那是防"文件放哪"这种小事反复问的，不是防立项的）。',
   '· 最多 2 条，每条都必须带 default（他不回话你就按这个做）。',
   '· **能出选择题就出选择题**：你想到 2-3 个合理选项就写进 options，让他挑一个，别让他自己组织语言。',
   '  options 要写成"人能直接抄回来的一句话"，例如 ["放到桌面 report.md","放到当前工作目录 report.md"]。',
@@ -221,13 +300,84 @@ const INTAKE_SYSTEM = [
  * @returns {Promise<{ok:boolean, contract:object|null, text:string}>}
  *   text 是可以展示给用户看的"我理解你要的是…"人话版；失败时 ok=false，调用方回落原话。
  */
-async function buildContract({ baseURL, apiKey, model, userText, identity, history, askedBefore, clarifyRound, maxClarifyRounds, env }) {
+async function buildContract({ baseURL, apiKey, model, userText, identity, history, askedBefore, clarifyRound, maxClarifyRounds, env, techPick }) {
   const diag = {};
   const parts = [];
   const round = Number.isFinite(Number(clarifyRound)) ? Number(clarifyRound) : (askedBefore ? 1 : 0);
   const maxRound = Number.isFinite(Number(maxClarifyRounds)) && Number(maxClarifyRounds) > 0
     ? Number(maxClarifyRounds) : CLARIFY_MAX_ROUNDS;
   const atCeiling = round >= maxRound;
+  // ★ M14：选型结论由调用方（backend）算好传进来；没传就在这条路上算一次（纯函数，零开销）。
+  //   为什么不让 buildContract 自己去 infer：它要做两次（_m10Gate 与这里），
+  //   而 _m10Gate 在更早的位置，同一个任务里算两次会得出同一个结果 —— 传进来更省也更可审计。
+  const _pick = (techPick && typeof techPick === 'object' && 'pick' in techPick)
+    ? techPick
+    : (() => { try { return _techPick ? _techPick.infer(userText, env) : null; } catch { return null; } })();
+  // ══【M11 · 2026-12-11】甲的需求理解退场（DOUYA_AGENT_A_INTAKE，默认 off）════════════
+  // 砍的理由不是"慢"，是"它把乙教成了只会报告卡死的机器"：
+  //   · injectContractPrompt 写着「某一步做不下去就立刻停下，由方案员决定下一步」，
+  //     而方案员的介入配额 CTRL_MAX_ROUNDS 已被置 0（M7）⇒ 乙在等一个永不出现的救援；
+  //   · buildContract 的环境事实段写着「不要把执行命令行写成方案步骤」⇒ 甲据此写
+  //     「禁止：执行命令行」，乙连 node 版本都不敢查。
+  //   · 标本 task_mxifut0f：39 轮 / 53.4 万 tokens / 0 产物，agentA/ctrl 记录 0 条。
+  // 砍掉的"会问用户"必须由代码接回来，且比甲强：
+  //   甲出 questions ⇒ _askNow ⇒ clarifyPause 是**代码保证**停机等回答；
+  //   M10 的闸门拦工具后逼模型调 clarify_requirements 是**软约束**（模型可以不理）。
+  //   所以这里仍然填 questions，交给原有的 clarifyPause 通道 —— 询问从「模型生成」变成
+  //   「规则生成 + 代码保证」，同时省掉 85 秒的模型往返。
+  // 回滚：DOUYA_AGENT_A_INTAKE=1（或 config.json 的 agentAIntake=true）。
+  const AGENT_A_INTAKE = (() => {
+    let v = process.env.DOUYA_AGENT_A_INTAKE;
+    if ((v === undefined || v === '') && env && env.agentAIntake !== undefined) v = env.agentAIntake;
+    if (v === undefined || v === '') return false;
+    if (v === true || v === 1) return true;
+    if (v === false || v === 0) return false;
+    return !/^(0|off|false|no)$/i.test(String(v));
+  })();
+  if (!AGENT_A_INTAKE) {
+    let _tr = null;
+    try { _tr = require('./taskRouter'); } catch (e) { _tr = null; }
+    const _ut = String(userText || '');
+    let _route = null;
+    try { _route = _tr && _tr.classify ? _tr.classify(_ut) : null; } catch (e) { _route = null; }
+    let c = null;
+    try { c = _tr ? _tr.minimalContract(_ut, _route, _pick) : null; } catch (e) { c = null; }
+    if (c) {
+      // 该问什么由规则给（用户已经说过的就不问），到顶轮一律清空 —— 与原 atCeiling 同义。
+      let qs = [];
+      try {
+        // ★ M14：把选型结论传给 clarifyQuestions —— 它据此**不再问「做成什么形态」**。
+        if (_tr && _tr.clarifyQuestions) qs = _tr.clarifyQuestions(_ut, _route, _pick) || [];
+      } catch (e) { qs = []; }
+      // 规则契约只问一轮：第 2 轮起直接开工。
+      // 甲能读懂「1A 2B 3B」这种答复并逐条落地，规则函数读不懂 —— FORM_SAID_RE 测的是原文，
+      // 用户答的"A / 网页"不在词表里 ⇒ 会把同样三句一字不改地再问一遍（必然发生，不是概率问题）。
+      // 与其复读，不如问一轮就干；用户答复里真没说清的，M10 的硬闸门（拦副作用动作 +
+      // 回灌问题清单）还有一层兜底。
+      if (atCeiling || round >= 1) qs = [];
+      // 用户说「不用问 / 直接做」就是明确授权。backend 的 _noAsk 管得到它自己那条路，
+      // 管不到这里的短路分支（短路在 buildContract 内部返回，不经过 backend 的 _askNow 前判断），
+      // 所以这里必须自己判一次，否则「不用问，直接做一个贪吃蛇」会被反问三句。
+      if (/(\u522b\u95ee|\u4e0d\u7528\u95ee|\u4e0d\u8981\u95ee|\u76f4\u63a5\u505a|\u76f4\u63a5\u5e72|\u4f60\u51b3\u5b9a|\u968f\u4fbf|\u4f60\u770b\u7740\u529e)/.test(_ut)) qs = [];
+      c.questions = qs.map((x) => ({
+        q: x.q,
+        options: Array.isArray(x.options) ? x.options : [],
+        def: x.default || x.def || '',
+        level: x.level || 'blocking',
+        why: x.why || '',
+      }));
+      c.scopeAudited = c.scope;
+      c.agentA = 'off';
+      c.agentAWhy = '规则生成契约（甲退场 M11）：0 次模型调用，省 85 秒';
+      const _asking = shouldAsk(c);
+      return {
+        ok: true,
+        contract: c,
+        text: formatContractForUser(c, { asking: _asking, round: round + (c.questions.length ? 1 : 0) }),
+        diag: { skipped: 'agentA-intake-off', questions: c.questions.length, round: round, atCeiling: atCeiling },
+      };
+    }
+  }
   if (identity) parts.push('【使用者与目标公司】\n' + clip(identity, 600));
   // ★★ 2026-12-10【运行环境事实 · 防"甲猜路径"】真机实测（mc2）：甲把产物路径写成
   //   `/Users/panyiqi/workspace/诊所客户名单.xlsx` —— 那是一条 **macOS** 路径，而这台机器是 Windows。
@@ -269,7 +419,46 @@ async function buildContract({ baseURL, apiKey, model, userText, identity, histo
     constraints: normList(j.constraints, 20),
     ambiguities: normList(j.ambiguities, 8),
     questions: normQuestions(j.questions),
+    // ★ M8：scope 必须落进契约 —— 否则模型识别得再准，归一化这一步丢掉就白识别了。
+    // 这正是 M4 的教训：claimsBlock 算完即弃、normQuestions 丢掉 level，
+    // 整套设计从第一天起数据流就是断的，而看裁判逻辑会以为它工作正常。
+    scope: (() => {
+      const v = String(j.scope || '').toLowerCase().trim();
+      return (v === 'simple' || v === 'project' || v === 'uncertain') ? v : '';
+    })(),
   };
+  // ★★ 2026-12-11【M6 · 定档结果回写 questions —— 让"显示"和"阻塞"用同一份数据】
+  //   为什么必须在这里做、不能只在 shouldAsk 里做：
+  //   formatContractForUser 是**直接打印** q.def 的（"你不说的话，我按这个来：网页"）。
+  //   如果只改 askPolicy.decideAsking，用户会同时看到两句话：
+  //     「有一件事想让你定一下，我不猜：用什么引擎？」
+  //     「你不说的话，我按这个来：网页」
+  //   —— 后者把前者抹掉了，用户读完认为"不问也照样往下走"，于是真的不回答。
+  //   这就是 M6 要治的形态：**问了但等于没问**。
+  //   回写规则与 askPolicy 完全一致（不在这里另造一套判据）：
+  //     · L0（重复/超配额）⇒ 从 questions 里移除，不再展示；
+  //     · L4（阻塞型）⇒ def 置空，绝不打印"按这个来"；
+  //     · L3（默认型）⇒ 保留 def，正常显示"你不说我就按 X"。
+  if (contract.questions.length && _askPolicy && typeof _askPolicy.decideAsking === 'function') {
+    try {
+      const dec = _askPolicy.decideAsking(contract.questions);
+      const L0 = _askPolicy.ASK_LEVEL && _askPolicy.ASK_LEVEL.L0;
+      const L4 = _askPolicy.ASK_LEVEL && _askPolicy.ASK_LEVEL.L4;
+      const kept = [];
+      for (const it of dec.items) {
+        if (it.level === L0) continue;
+        kept.push({
+          q: it.q,
+          def: it.level === L4 ? '' : (it.def || ''),
+          options: Array.isArray(it.options) ? it.options : [],
+          level: it.level === L4 ? 'blocking' : 'default',
+          ...(it.kind ? { kind: it.kind } : {}),
+        });
+      }
+      contract.questions = kept;
+      contract.askDecision = dec;   // 供 backend / trace 核对"为什么问 / 为什么不问"
+    } catch { /* 降级：保留甲原样给的问题，行为与修前一致 */ }
+  }
   // 到了轮数上限 ⇒ 强制清空问题（代码级兜底，不靠甲听话）。
   // 语义：剩下的疑问由甲在 plan/default 里自己定，不许再让用户等。
   if (atCeiling && contract.questions.length) {
@@ -287,7 +476,16 @@ function normQuestions(v) {
   if (!Array.isArray(v)) return [];
   const out = [];
   for (const x of v) {
-    if (out.length >= 2) break;
+    // ★★ 2026-12-11【M6 · 上限 2 → 4，且必须保留 level】
+    //   真机实测抓到两处静默丢数据，都发生在这里：
+    //   ① 上限写死 2 ⇒ 甲按 M6 规则问出「栈 / 形态 / 规模」三条立项问题 + 一条小事时，
+    //      第 3、4 条被**无声截掉**，用户只看到前两问，规模那一条永远问不出来。
+    //      4 = 立项三问 + 1 条小事，正好是这一步需要的上限；再多由 askPolicy 的配额裁剪
+    //      （maxDefault=3 / maxProject=3），不在这里硬砍 —— 硬砍会让"裁了多少"无法追溯。
+    //   ② `level` 字段被丢掉 ⇒ askPolicy 的 claimsBlock 恒为 false ⇒ 甲写了 blocking 也无效。
+    //      这是 M4 那套"甲只能申请、代码定档"从第一天起就没接上的原因：
+    //      申请字段在归一化这一步就没了，后面的裁判永远收不到申请。
+    if (out.length >= 4) break;
     if (typeof x === 'string') {
       const q = x.trim();
       if (q) out.push({ q: q.slice(0, 200), def: '', options: [] });
@@ -298,15 +496,51 @@ function normQuestions(v) {
       const opts = Array.isArray(x.options)
         ? x.options.map((o) => String(o == null ? '' : o).trim()).filter(Boolean).slice(0, 3)
         : [];
-      out.push({ q: q.slice(0, 200), def: String(x.default || x.def || '').trim().slice(0, 200), options: opts });
+      const lv = String(x.level || x.askForm || x.kind || '').trim().toLowerCase();
+      const item = { q: q.slice(0, 200), def: String(x.default || x.def || '').trim().slice(0, 200), options: opts };
+      if (lv) item.level = lv;   // 申请信号原样带下去，由 askPolicy 定档（这里不判、不猜）
+      out.push(item);
     }
   }
   return out;
 }
 
-/** 要不要在开工前先问用户（唯一判据：甲给了必须拍板的问题）。 */
-function shouldAsk(contract) {
-  return !!(contract && Array.isArray(contract.questions) && contract.questions.length > 0);
+/**
+ * 要不要在开工前先问用户 —— 【图纸 M4 改造】
+ * 旧判据："甲给了 questions 就问"（甲自我评估直接变阻塞，D3 的病根）。
+ * 新判据：甲只申请，交给 askPolicy 按客观事实定档（有 default→L3 默认型不阻塞；
+ *         不可逆/密钥→L4 阻塞型；配额裁剪）。旧模块保留为缺依赖时的降级路径。
+ * 保持 boolean 返回，兼容 backend/formatContractForUser 两处老调用点。
+ */
+function shouldAsk(contract, cfg) {
+  const qs = contract && Array.isArray(contract.questions) ? contract.questions : [];
+  // 关键：旧接口 shouldAsk 的语义是"暂停开工等用户"（backend 据此进 clarifyPause），
+  // 所以只有 L4 阻塞型才 true；L3 默认型说完按默认走、不暂停，否则用户走开照样卡死。
+  if (_askPolicy && typeof _askPolicy.decideAsking === 'function') {
+    try { return _askPolicy.decideAsking(qs, cfg).shouldBlock === true; } catch { /* 降级 */ }
+  }
+  return qs.length > 0;
+}
+
+/** 【图纸 M4】详细裁决：逐条定档 + 配额 + 换路。backend 可用它决定"怎么问"而不只是"问不问"。 */
+function decideAsking(contract, cfg) {
+  const qs = contract && Array.isArray(contract.questions) ? contract.questions : [];
+  if (_askPolicy && typeof _askPolicy.decideAsking === 'function') {
+    try { return _askPolicy.decideAsking(qs, cfg); } catch { /* 降级 */ }
+  }
+  const asks = qs.length > 0;
+  return { items: [], blocking: asks ? qs : [], defaulted: [], dropped: [],
+    shouldBlock: asks, shouldAsk: asks, counts: { blocking: asks ? 1 : 0, defaulted: 0, dropped: 0 },
+    source: 'roleAgents/shouldAsk(fallback)' };
+}
+
+/** 【图纸 M4】换路裁决：同义重试 1 次放行，换做法/超次必须问用户。 */
+function decideRetry(directive, history, cfg) {
+  if (_askPolicy && typeof _askPolicy.decideRetry === 'function') {
+    try { return _askPolicy.decideRetry(directive, history, cfg); } catch { /* 降级 */ }
+  }
+  return { verdict: 'switch', count: 0, signature: '', needUser: true,
+    why: 'askPolicy 缺失，保守判为需问用户（fail-safe）' };
 }
 
 function normList(v, max) {
@@ -325,6 +559,18 @@ function formatContractForUser(c, opts) {
   const holding = !!(opts && opts.holding);
   const lines = ['【我的方案】'];
   lines.push('目标：' + c.goal);
+  // ★★【M14 · 2026-12-11】把"我自己定的技术方案"摆到用户眼前 ─────────────────
+  // 老板的诉求是「他自己想办法判断用 godot 更好」，不是"偷偷决定了不告诉我"。
+  // 所以这里必须写出来，而且写成"我定了，你可以推翻"的口气：
+  //   · 不写 ⇒ 用户不知道它凭什么做 exe，出事时只能说"你怎么又给我网页/又给我 exe"；
+  //   · 写成问句 ⇒ 又退回到"让用户当架构师"。
+  // 一行字解决两件事：让判断可审计，让推翻有入口。
+  if (c.techChoice && c.techChoice.ok) {
+    try {
+      const head = (_techPick && _techPick.headline) ? _techPick.headline(c.techChoice) : '';
+      if (head) lines.push(head);
+    } catch { /* 降级：不打印这一行，不影响方案 */ }
+  }
   if (c.deliverables.length) lines.push('产出：' + c.deliverables.join('；'));
   if (c.plan && c.plan.length) {
     lines.push('做法：');
@@ -350,6 +596,13 @@ function formatContractForUser(c, opts) {
       // 换了词用户回「开始吧」就接不上（那四个字是这条链路的唯一锚点，不许改）。
       lines.push('【开工前确认】你说过先别动手，所以我一步都还没动。');
       lines.push('方案就是上面这份。你觉得可以，回一句「开始」我就照着做；要改哪一条，直接说改哪儿。');
+    } else if (opts && opts.card) {
+      // ★ M12：问题由可点的选项卡承载（backend 紧跟一条 type:'clarify' 事件），正文不再列 A/B/C，
+      //   否则文字版和卡片两份同时出现。但【开工前确认】这五个字必须留着：
+      //   backend 的 pendingPlanConfirm / _clarifyRoundsAsked 靠它在历史消息里识别
+      //   "这一轮用户是在回答"。它也是这条链路的唯一锚点，不许改词。
+      lines.push('【开工前确认】下面 ' + c.questions.length
+        + ' 件事想让你定一下 —— 点一下选项就行，拿不准就点「其他」自己写。');
     } else {
       lines.push('【开工前确认】' + (c.questions.length > 1
         ? '有 ' + c.questions.length + ' 件事想让你定一下，我不猜：'
@@ -386,10 +639,57 @@ function injectContractPrompt(contract) {
   }
   if (contract.constraints.length) lines.push('硬性要求（一个字都不许改）：\n' + contract.constraints.map((x) => '· ' + x).join('\n'));
   if (contract.acceptance.length) lines.push('验收标准（做完前逐条对照）：\n' + contract.acceptance.map((x) => '· ' + x).join('\n'));
-  lines.push('纪律（违反任何一条都算没照方案干）：');
-  lines.push('· 步骤由方案员定。**不许自己增删步骤、不许跳过、不许换一条别的路**；某一步做不下去（报错/缺权限/路径不存在）就**立刻停下、如实报原始报错**，由方案员决定下一步。');
-  lines.push('· 不许自己判断"完成了"：做完最后一步的自检就够了，成没成由验收角色判。');
-  lines.push('· 不许写"我把活看了一遍""我亲自检查过"这类总结。');
+  // ★ M14：技术选型结论直接进执行员上下文。
+  //   为什么不能只靠 plan 第一条那一句：plan 是"步骤"，执行员会把它当成"参考顺序"里的一步，
+  //   而选型是**约束**（不许改产物形态）。约束就得放在约束区，跟"硬性要求"平级。
+  if (contract.techChoice && contract.techChoice.ok) {
+    try {
+      const b = (_techPick && _techPick.brief) ? _techPick.brief(contract.techChoice) : '';
+      if (b) lines.push(b);
+    } catch { /* 降级：不影响契约其余部分 */ }
+  }
+  lines.push('纪律：');
+  // ★ M11：原句「不许换一条别的路；做不下去就立刻停下，由方案员决定下一步」——
+  //   方案员的介入配额是 0（M7），这话等于让乙卡住后死等。改成「换路是你的活」。
+  lines.push('· 上面的步骤是参考顺序，不是铁轨。某一步做不下去（报错 / 缺权限 / 路径不对 / 工具用法不对）⇒ **先自己换一条路**（换工具、换实现、换一条更简单的做法），换完在回复里写清「原路为什么走不通、改走哪条」。');
+  // ★★【M13 · 2026-12-11】「本机没装」与「换产物形态」这两条，是 38 轮 0 产物的**授权来源**：
+  //   原纪律把"本机没装"直接列成换路触发条件，还允许"换产物形态"⇒ 乙据此把
+  //   「用 Godot 做双击运行的 exe」降级成「交一个网页」，而 Godot 其实装着。
+  //   授权边界必须重画：缺工具 = 先装；产物形态 = 用户定的，不许自己改。
+  lines.push('· ⚠「本机没装某个工具」**不是**换路的理由，那是「先把它装上」的理由。缺什么先补：包管理器装 → 装不了就下便携版（解压即用、不需要管理员）→ 实在不行才换一个**同类**的已装工具。补完再继续干活。');
+  lines.push('· ⚠ 换路**不许改产物形态**：用户要双击运行的 exe/游戏，就交 exe/游戏，不能拿一个网页顶替（反过来也一样）。产物形态是用户定的，不是实现细节。真做不到，必须先在回复里说「我做不到 X，只能给你 Y，你要不要」，等用户点头；**不许把 Y 当成 X 交上去**。');
+  // ★ M13：环境读数是真跑过命令的结果 —— 不许在读数面前凭印象否认。
+  lines.push('· 上下文里如果有【本机环境读数】，那是**真的执行过探测**得到的路径和版本，以它为准。若是「X 在 <全路径>（不在 PATH，调它要用全路径）」，就直接用那个全路径调它，不许再说「本机没有这个工具」。');
+  // ★ M11：不是「不许判断完成」，而是「必须给读数」—— 判断权在验收，但证据必须落地。
+  lines.push('· 只有连着换两条路都走不通，才停下来如实报原始报错。**不要停在原地反复说同一句「我没有可用的通道」**—— 那对用户没有任何用。');
+  lines.push('· 做完一步就说自己做到哪了，要给读数（文件路径 + 字节数 / 命令输出关键行 / 返回码）。不写「我把活看了一遍」「我亲自检查过」这类空话。');
+  // ★★【M20 · 2026-12-11】运行验收的**唯一认据**必须开干之前就告诉它，不能等它失败一次再回灌。
+  //   现场（trace task_mxiqqmwv_s8ms4x，复用现成 Godot 工程）：它 t32/t34 真的用 ctypes 起了 exe、
+  //   读到 HWND 和 TITLE='Cat Jump 3D'，但因为**没人告诉过它**账本认的是哪一行，
+  //   它没打印 `DOUYA_RUNTIME_ACCEPTANCE=`，账本里就没有运行记录 ⇒ 判 unverified ⇒
+  //   terminal 落 PARTIAL，收尾变成「系统没留下启动记录，你得让他重跑一次」。
+  //   更糟的是这条协议原本只在「客观验收回灌」里出现，而回灌要满足"还剩够多轮数"——
+  //   预算紧的任务永远等不到那一刻。**判据藏在只有失败者才看得到的提示里，等于抽签。**
+  // ★★【M37 · 2026-12-11】wantsExe 补一路「文本关键词」，修 run9 的协议提示漏注入。
+  //   现场 task_mxivkso1_93ofvt：走 agentA/ask-plan，注入点 backend.js:10543 在 techChoice
+  //   赋值之前，方案里只有「导出成 exe」中文描述、deliverables 无 .exe 字面量 ⇒ 旧判定 false
+  //   ⇒ marker 协议提示没进方案 system ⇒ 模型真跑了 exe、读到窗口标题却没打 marker ⇒ 账本 0 条 fail。
+  //   goal/plan/deliverables 在注入时都已存在，认文本关键词即可命中，不必动注入时机。
+  //   「实际启动 / 窗口标题」这种强绑定词比裸 exe 更稳；裸 exe 仍保留以覆盖「导出成 exe 给我」。
+  const _exeText = [contract.goal, ...(contract.plan || []), ...(contract.deliverables || [])]
+    .map((x) => String(x || '')).join(' ');
+  const wantsExe = (contract.techChoice && contract.techChoice.ok && contract.techChoice.form === 'exe')
+    || (contract.deliverables || []).some((x) => /\.exe\b/i.test(String(x)))
+    || /\.exe\b|导出成\s*exe|导出.*exe|重新导出|启动.{0,6}(?:exe|程序)|窗口标题|桌面程序|双击运行/i.test(_exeText);
+  if (wantsExe) {
+    lines.push('· 交付物是 exe / 桌面程序时，「能打开」这一条要留下**机器可读**的读数：'
+      + '跑一个脚本把它启动起来、读出窗口标题，然后打印一行\n'
+      + '  `DOUYA_RUNTIME_ACCEPTANCE={"kind":"exe","exe_path":"<exe 的绝对路径>","pid":<进程号>,'
+      + '"process_alive":true,"window_title":"<读到的窗口标题>",'
+      + '"checks":[{"name":"window_title_nonempty","pass":true}],"verdict":"pass"}`\n'
+      + '  验收账本只认这一行（网页类走 browser-verify，同理）。'
+      + '只说「我启动过了」「窗口标题是 X」而不打这一行，账本上等于没验，最后会被判没做完、被要求重跑。');
+  }
   return lines.join('\n');
 }
 
@@ -574,9 +874,13 @@ const DECIDE_SYSTEM = [
   '· 一次只给一条主线（内部不超过 3 步）—— 给一张大计划表它执行不完，也判断不了。',
   '· 如果它上一轮自称"做了 X"但记录里那一步是失败的，directive 第一句必须点明这个矛盾，让它重做并给读数。',
   'action 怎么选：',
-  '· 还有没试过的具体做法 → continue。',
-  '· 所有合理做法都试过、或卡点是真实外部壁垒（缺账号 / 缺权限 / 没装软件 / 网络不通）→ stop。',
+  // ★★ 2026-12-11【图纸 M4 · 换路权交回用户】
+  //   旧规则"还有没试过的具体做法 → continue"= 甲在一堆失败里自己挑新路 = 纯赌（图纸第八节原话），
+  //   且甲看不到机器真实状态，赌错整个任务作废。新规则：甲只可同义重试 1 次，换路必须问用户。
+  '· 【硬约束】你只有一种 continue 是合法的：**同义重试** —— 同一目标、换参数再试，且此前同做法失败不超过 1 次。',
+  '· 换工具 / 换目标 / 换路径 / 同一做法已失败 2 次 → 这是"换路"，决定权归用户：action=ask_user，由你给出 userMessage 说明卡在哪、你建议换哪条路，让用户拍板。不许自己选一条新路 continue。',
   '· 缺的是只有老板本人能提供的信息（要哪个版本、用哪个账号、文件在哪）→ ask_user。',
+  '· 所有合理做法都试过、或卡点是真实外部壁垒（缺账号 / 缺权限 / 没装软件 / 网络不通），且换路需要用户决定 → ask_user 而非 stop（stop 是任务作废，ask_user 是把决定权交回去）。',
   'supersedeOldFailures 怎么填：',
   '· 只有一种情况填 true：**原目标确实不可达，你换了目标**（C 盘写不进去 ⇒ 改到桌面；原文件不存在 ⇒ 用示例数据）。',
   '  这时旧的失败已经被你的新方案覆盖，再挂在账上会导致"你说弄好了、状态栏还写着没做完"。',
@@ -691,7 +995,9 @@ module.exports = {
   renderAuditReport,
   formatContractForUser,
   shouldAsk,
+  decideAsking,
+  decideRetry,
   CLARIFY_MAX_ROUNDS,
   SWITCH_TARGET_RE,
-  _internal: { callRole, parseJsonLoose, normList, normQuestions, shouldAsk, INTAKE_SYSTEM, VERIFY_SYSTEM, DECIDE_SYSTEM, probeArtifacts },
+  _internal: { callRole, parseJsonLoose, normList, normQuestions, shouldAsk, decideAsking, decideRetry, INTAKE_SYSTEM, VERIFY_SYSTEM, DECIDE_SYSTEM, probeArtifacts },
 };

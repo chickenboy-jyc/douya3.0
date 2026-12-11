@@ -5,6 +5,39 @@ const os = require('os');
 
 const WORKSPACE = process.env.AGENT_WORKSPACE || path.join(os.homedir(), 'douya-claw-workspace');
 
+/**
+ * ★ 2026-12-11【M3 · 补 D2 覆盖洞】覆盖已有文件前先备份（图纸 AGENT-BOUNDARY.html L3）。
+ * 为什么要做：现状 overwrite 直接 fs.writeFileSync 盖掉旧文件，静默、无备份、事后不可恢复 ——
+ *   图纸 D2 指出 intentGate.js 的 overwrite-existing 旁路"承诺了不许不可逆损失，代码没做"。
+ *   判据层（boundary.js L3）只能判"该先备份"，真正落盘备份的动作只有这一层能做（唯一写文件的技能）。
+ *
+ * 边界（刻意收窄）：
+ *   · 只在 overwrite（非 append）且目标文件**真实存在**时备份；
+ *   · 命名 `原名.bak-YYYYMMDD-HHMMSS`，每次覆盖都留一份（用户拍板：可追溯优先，接受堆文件）；
+ *   · 备份失败 ⇒ 中止写入并返回错误（fail-closed）—— 宁可这次不写，也不能无备份地覆盖；
+ *   · 备份是 copy，不动原文件，不改后续写入内容。
+ *
+ * 导出成独立函数是为了单测能直接造临时文件断言，不必跑完整技能链路。
+ */
+function backupIfOverwriting(full, append, now) {
+  if (append) return null;
+  let exists = false;
+  try { exists = fs.statSync(full).isFile(); }
+  catch (e) { if (e && e.code === 'ENOENT') return null; throw e; }
+  if (!exists) return null;
+  const d = now instanceof Date ? now : new Date();
+  const p2 = (n) => String(n).padStart(2, '0');
+  const stamp = '' + d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate())
+    + '-' + p2(d.getHours()) + p2(d.getMinutes()) + p2(d.getSeconds());
+  const backupPath = full + '.bak-' + stamp;
+  fs.copyFileSync(full, backupPath);
+  if (fs.statSync(backupPath).size !== fs.statSync(full).size) {
+    throw new Error('备份校验失败：' + backupPath);
+  }
+  return backupPath;
+}
+module.exports.backupIfOverwriting = backupIfOverwriting;
+
 module.exports.run = async function (params) {
   if (!params.path) return '错误：请提供目标文件路径';
   if (params.content == null) return '错误：请提供要写入的内容';
@@ -43,9 +76,19 @@ module.exports.run = async function (params) {
   const alreadyBOM = outText.charCodeAt(0) === 0xFEFF;
   const addBOM = isCsv && !append && !alreadyBOM;
   if (addBOM) outText = '\uFEFF' + outText;
+
+  // ★ M3：先备份，再写。备份失败会抛错 ⇒ 直接向外抛出，本次写入不会发生（fail-closed）。
+  let backupPath = null;
+  try {
+    backupPath = backupIfOverwriting(full, append);
+  } catch (e) {
+    return '错误：覆盖前备份失败，本次未写入（原文件保持不动）。原因：' + (e && e.message ? e.message : String(e));
+  }
+
   if (append) fs.appendFileSync(full, outText, 'utf-8');
   else fs.writeFileSync(full, outText, 'utf-8');
   const size = Buffer.byteLength(outText, 'utf-8');
   return `已${append ? '追加写入' : '写入'} ${params.path}（本次 ${size} 字节`
-    + (addBOM ? '，已加编码标记，Excel 双击不会乱码' : '') + '）';
+    + (addBOM ? '，已加编码标记，Excel 双击不会乱码' : '')
+    + (backupPath ? '；覆盖前已备份原文件为 ' + path.basename(backupPath) : '') + '）';
 };

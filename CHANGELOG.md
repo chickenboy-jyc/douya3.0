@@ -5,6 +5,63 @@
 
 ---
 
+## 2026-12-11 · 第七轮：运行验收三态化 + 协议提示接通 + 交付包收敛（M23→M37 汇总）
+
+本轮把 12-11 一整天对 `backend.js` / `roleAgents.js` / `runtimeEvidence.js` / `general-v1.js` 的改动
+整包回写进 GitHub 基准（此前仓库停在 12-10 第六轮，本机已迭代到 M36，7 个受管文件里 4 个漂移）。
+每一条都有 trace 或离线回放的证据，下面按缺陷归组。
+
+### 缺陷一：运行验收把「验证后产物又被改」报成「从来没验证过」（M35）
+
+**证据**：run8（`task_mxiuywpf_x1kluq`）模型真跑了 3 次 exe（turn12/14/26），最后一次 marker 完整
+（`kind=exe` / `verdict=pass` / `window_title="Cat Jump 3D"`），但验收报 fail「没有任何匹配的结构化运行记录」。
+原因：turn29-30 改工程文件、turn35 重新 `--export-release`（exe 109,101,528→109,102,168），
+`backend.js` 的 `invalidateChangedProjectEvidence()` 把账本 3 条记录 `filter` 删空，`evaluate()` 走 `!sameType.length`。
+用包内 `runtimeEvidence.js` 三态回放：A 不变得 pass / B 产物变无 invalidate 得 unverified /
+C 产物变+invalidate 得 fail（账本 0 条，真机文案）。
+
+**改法**：`invalidate()` 从删除改成墓碑（留 `invalidated/invalidatedAt/invalidatedReason`）；
+`evaluate()` 排除墓碑参与判定，「零有效但有同类墓碑」报 unverified + 准确原因；`summary()` 有效记录与墓碑分列。
+没有放松：unverified 不进 pass、verdict 仍 PARTIAL。
+
+### 缺陷二：marker 协议提示没进首轮方案，模型跑了 exe 却不知道要打 marker（M37）
+
+**证据**：run9（`task_mxivkso1_93ofvt`）turn30/34/36 真启动 exe、turn35 从自建 `probe_out.json` 读到
+`process_alive=true` + `window_title="Cat Jump 3D"`，一条 `DOUYA_RUNTIME_ACCEPTANCE=` 都没打 ⇒ 账本 0 条 ⇒ fail。
+协议提示本在 `roleAgents.injectContractPrompt()`，由 `wantsExe` 触发；但 run9 走 `agentA/ask-plan`
+（非 SIMPLE 快速通道），注入点 `backend.js:10543` 在 `techChoice` 赋值之前，方案里只有「导出成 exe」中文描述、
+deliverables 无 `.exe` 字面量 ⇒ `wantsExe=false` ⇒ 提示没进方案 system。
+
+**改法**：`wantsExe` 判定补一路文本关键词（goal/plan/deliverables 里的 `.exe|导出成 exe|重新导出|启动程序|窗口标题|桌面程序`）。
+注入时这些文本已生成，补这一路即命中，不动注入时机。离线实测 6/6（run9 原话命中；纯问答/网页不误伤）。
+
+### 缺陷三：桌面交付包带走旧构建与验收过程脚本（M23/M28/M35/M36）
+
+**证据**：桌面包 `那个猫跳猫-20261211` 实测依次漏过 `verify_exe.py`、`main.gd.bak_before_*`、
+`accept_jump20.py`/`stack_evidence_r11.py`/`write_readings_into_godot.py`、`diff_r12.txt`/`diff_cur_vs_orig.txt`、
+`export2.log`/`export_r14.log`，以及 `build/windows/game.exe`（109MB 旧构建）。
+
+**改法**：`PKG_JUNK_NAME_RE` 逐步补 `verify_`/`runcheck_`/`\.bak(带_)`/`\.pre`/`accept_`/`stack_evidence_`/
+`write_readings_`/`diff_*.txt`/`export*.log`；`_pkgCopyTree()` 在 `dist/` 已有 exe 时跳 `build/` 目录
+（`dist/` 无 exe 则保留，避免误伤 exe 就产在 build/ 的老工程）。离线实测：垃圾正则 8 杀 7 留全绿、
+build 条件排除 3/3。
+
+### 缺陷四：数值验收 —— `v×1.2`（实际 +44%）被当成 `v×√1.2`（+20%）放行
+
+**证据**：同一句「跳跃高度调高 20%」，run1/run3 用 `JUMP_V×1.2`（=17.28，实际跳高 +44%）却注释谎报 +20%，
+验收放行；唯一做对的 run2（`15.77`=×√1.2，+20%）反而 incomplete。
+
+**改法**：`general-v1.js` 加 `general_goal_numeric_consistent` 判据（三档 fail-closed），run9 首次 PASS
+（15.7744，3.7029→4.4434=+20.00%）。这是验收层修复，模型层仍可能算错，靠判据拦截而非自觉。
+
+### 改后核验
+
+- `node --check` 对改后 `roleAgents.js` / `backend.js` 全过；新 asar 13225 文件 integrity 0 bad。
+- `verify-installed.mjs` 7/7 OK，本机 = GitHub 基准无漂移。
+- 装机：asar sha256 `F9B9191A…`；五进程 + 窗口「豆芽CLAW」曾起来（GUI 常驻需用户本机启动，沙箱工具会话会回收 GUI 子进程）。
+
+---
+
 ## 2026-12-10 · 第六轮：出事可回放（第四条腿）
 
 前五轮都在回答「用户此刻看到什么」（不撒谎 / 慢也得有交代 / 报错说人话）。

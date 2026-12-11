@@ -320,6 +320,26 @@ const { describeImage, readImageAsDataUrl } = require('./visionProvider');
 const { AGENT_REVIEW_MAX_ROUNDS, shouldReviewTask, buildTraceReport, selfCheckTask, auditTask, buildAuditReport, reviewVerdict, reviewVerdictStatement } = require('./agentReview');
 // ★ 2026-12-08 三角色隔离：需求 agent / 执行 agent / 验收 agent 各自独立上下文，防污染防漂移。
 const roleAgents = require('./roleAgents');
+// ══【M8 · 2026-12-11】任务路由：模型负责识别，流转交给规则 ══════════════════════════
+// 152 个真实 trace 的读数：**每一条产出型任务都无条件先调一次甲**（buildContract 实测 85 秒），
+// 而其中 40% 是「建个文件，内容是 abc123」这种一句话的活 —— 甲产出的 plan 是把一句话拆成三行，
+// 对乙是干扰不是帮助。同时甲自己标出的「这里我不确定」（ambiguities）全项目零消费，
+// 于是拿不准变成了闷头干。taskRouter 补的就是这段：先由纯函数判该走哪条路，
+// 只在该叫甲的时候才叫，并把甲的不确定/自造禁令显式挑出来。
+const taskRouter = require('./taskRouter');
+// ══【M13 · 2026-12-11】本机环境侦察（真实执行，不是提示词）══════════════════════════
+// 事故：用户要「用 Godot 做能双击打开的游戏」，乙写了 38 轮、53 万 tokens，反复说
+// 「本机没有可用的写文件/执行命令通道」，而 Godot 就装在 Downloads/godot47/ 里。
+// 三个此前根本不存在的能力：① 探本机（PATH + 扫盘，便携版从不进 PATH）；
+// ② 探网络（github/npm/pypi 可达性，决定能不能现下）；③ 缺了就给出确切的补齐命令。
+// 为什么必须写在代码里：M11 已经把「动手前先探环境」写进契约 plan 了 —— 那只是一句提示词，
+// 模型整段忽略。同批 bug 的共性就是「判定只写进文本，没有执行点」。
+const envProbe = require('./envProbe');
+// ★★【M14 · 2026-12-11】技术选型裁决 —— 老板第二次报障的修复点。
+//   原话：「其实最大的问题是 他只问需求 没有自己去想办法是不是用 godot 来做更好」。
+//   选型以前是"问用户"（M6/M10/M11 都这么设计），现在改成"代码自己算"：
+//   需求特征 + 本机环境 ⇒ 用哪个引擎/框架 + 交付成什么形态。纯函数，零开销。
+const techPick = require('./techPick');
 // 执行记录（trace）：旁路 JSONL，按 taskId 切分。2026-10-22 加。
 // ★ 它解决的问题是「失败的真因在十几步之前，但事后什么都查不到」：
 //   审计读数 —— 本文件 116 个 catch、0 个 rethrow、58 处失败后无信号；每次 LLM 调用的完整输入输出
@@ -412,6 +432,77 @@ const PORT = Number(process.env.BACKEND_PORT) || 10119;
 //     `data:` / `srcdoc` / sandbox iframe 开门。
 const APP_ORIGIN = 'app://douya';
 const LOOPBACK_ORIGIN_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i;
+
+// ══【M13】给造物任务做一次**真实**环境侦察，返回可注入 system 的文本（失败返回 ''）═══════
+// 三条纪律：
+//   ① 只给造物任务探（CHAT 明令禁工具，SIMPLE 是"建个文件"这类，不值得 3 秒）；
+//   ② 绝不阻塞主流程：模块内部已有总超时兜底，这里再包一层 try，任何异常都返回 ''；
+//   ③ 读数进 trace：否则「到底探没探」事后又只能靠猜（本仓库反复踩的坑）。
+//
+// ★★【M14 · 2026-12-11】返回值从 string 改成 { envText, techText, pick }。
+//   为什么两件事必须挤在同一个函数里：技术选型要用环境读数做仲裁（本机有没有 Godot、
+//   没装要补什么），分成两个函数就得各自调一次 probe，多花 3 秒还可能出现两份不一致的读数。
+//   这里一次探完、一次算完，返回三样东西，调用方按需注入。
+//
+// 顺序是硬约束：**先 probe 再 infer**。反过来 techPick 拿不到 env，
+// 「本机已有 Godot 4.7（全路径 xxx）」这一行就永远出不来，执行员又会去猜。
+async function probeEnvForTask(userText, taskId) {
+  const t0 = Date.now();
+  let envText = '';
+  let data = null;
+  try {
+    data = await envProbe.probe(userText);
+    if (!data || !data.ok) {
+      try { taskTrace.record(taskId, 'env/probe-skip', { timeout: !!(data && data.timeout), ms: Date.now() - t0 }); } catch { /* 旁路 */ }
+      data = null;
+    } else {
+      envText = envProbe.brief(data) || '';
+      try {
+        const items = Array.isArray(data.items) ? data.items : [];
+        taskTrace.record(taskId, 'env/probe', {
+          ms: data.elapsedMs || (Date.now() - t0),
+          found: items.filter((x) => x.found).map((x) => x.id),
+          via: items.filter((x) => x.found).map((x) => x.id + ':' + x.via),
+          missing: data.missing || [],
+          net: Object.keys(data.net || {}).filter((k) => data.net[k] && data.net[k].ok),
+          injectedChars: envText.length,
+        });
+      } catch { /* 旁路 */ }
+    }
+  } catch (e) {
+    try { taskTrace.record(taskId, 'env/probe-error', { error: String((e && e.message) || e).slice(0, 200) }); } catch { /* 旁路 */ }
+    data = null;
+  }
+
+  // ── 技术选型：纯函数，失败也只是"没有结论"，绝不影响主流程 ─────────────
+  let pick = null;
+  let techText = '';
+  try {
+    pick = techPick.infer(userText, data);
+    if (pick && pick.ok && !pick.askUser) {
+      techText = techPick.brief(pick) || '';
+    }
+    try {
+      taskTrace.record(taskId, 'tech/pick', {
+        pick: pick && pick.pick || null,
+        name: pick && pick.name || '',
+        form: pick && pick.form || '',
+        confidence: pick && pick.confidence || 0,
+        source: pick && pick.source || '',
+        askUser: !!(pick && pick.askUser),
+        needsInstall: !!(pick && pick.needsInstall),
+        canWeb: !!(pick && pick.canWeb),
+        reason: pick && String(pick.reason || '').slice(0, 160),
+        injectedChars: techText.length,
+      });
+    } catch { /* 旁路 */ }
+  } catch (e) {
+    try { taskTrace.record(taskId, 'tech/pick-error', { error: String((e && e.message) || e).slice(0, 200) }); } catch { /* 旁路 */ }
+    pick = null;
+  }
+
+  return { envText, techText, pick };
+}
 
 /** 这个 Origin 是不是「应用自己 / 本机回环页面」。空 Origin 一律 false。 */
 function isTrustedLocalOrigin(origin) {
@@ -2306,8 +2397,40 @@ function desktopProjectName(goal, seed) {
 
 // ★★ 2026-12-08 桌面交付「固定文件夹 + 整工程复制」支持函数
 // 从交付物绝对路径里推断"工程根"：AGENT_WORKSPACE 下的一级子目录。
-const PKG_SKIP_DIRS = new Set(['.godot', 'node_modules', '__pycache__', '.git', 'tests', 'specs', 'backup_20261208']);
+const PKG_SKIP_DIRS = new Set(['.godot', 'node_modules', '__pycache__', '.git', 'tests', 'specs', '.exec-logs']);
+// 备份目录（backup_20261209 / backup / backup2 …）与浏览器临时 profile 一律不复制。
+const PKG_SKIP_DIR_RE = /^(?:backup_?\d*|\.edge-prof.*)$/i;
 const PKG_SKIP_EXT = new Set(['.uid', '.tmp', '.log', '.pyc']);
+/**
+ * 复制工程时**不带走**的文件（过程垃圾）。
+ *
+ * ★ 2026-12-11【M23】老板原话：「一直没给你核心文件，而是给了你一堆无关紧要的」。
+ *   实测桌面交付包里有：`_pixcheck.ps1` / `fix_types.js` / `fix_types.js.bak-20261211-114333` /
+ *   `check_now.txt` / `import_log.txt` / `out_check.txt` / `out_export.txt` / `backup_20261209/`
+ *   —— 全是**改代码过程中的脚手架**，用户双击进去先看到这些，真正的 exe 埋在 build/ 里。
+ *   交付副本的语义是"拿给你用的"，不是"把我干活的现场原样搬给你"。
+ * ⚠️ 宁窄不宽：只认明确的脚手架命名，`export_presets.cfg` / `project.godot` / `icon.svg` /
+ *   `build/**.exe` 这些工程必需件一个都不能误伤（`export_presets` 前缀是 `export_`，
+ *   而这里只匹配 `export.log` 这种完整名，不会命中）。
+ */
+const PKG_JUNK_NAME_RE = new RegExp([
+  // 一次性脚手架脚本（M28 补 verify_ / runcheck：桌面实测 verify_exe.py、runcheck.py 被带走了）
+  // M35 补 accept_ / stack_evidence_ / write_readings_：桌面包里实测漏网的就是这批**验收过程脚本**
+  //   （accept_jump20.py、accept_r10.py、stack_evidence_r11.py、write_readings_into_godot.py）。
+  //   它们不叫 probe/runtime_accept（那两个 M28 已盖住），但性质一模一样：动手脚手架，不是交付物。
+  '^(?:_|fix_|patch_|gen_|check_|probe|scan_|tmp_|temp_|debug_|dump_|verify_|runcheck|bump_|runtime_accept|apply_|accept_|stack_evidence_|write_readings_)',
+  // 编辑器/我留下的备份（M28 补 _ 分隔：实测 main.gd.bak_before_jump20 漏网，只认了 .bak-）
+  '\\.bak(?:[-_.]|$)',
+  // 改前快照（M28 新增：实测 main.gd.pre-reset 被带走）
+  '\\.pre(?:[-_.]|$)',
+  '(?:^|[._-])(?:run_?log|import_log|out_check|out_export|check_now|godot_check)\\d*(?:[._-]|$)',
+  '^export\\.log$',
+  // M35：diff_r12.txt 这类"前后对比"临时文本（实测被带走一份）
+  '^diff_[a-z0-9_]*\\.txt$',
+  // M35：导出日志不止 export.log 一种写法 —— 实测 export2.log、export_r14.log、export_jump20.log
+  //   全都漏在包外（旧规则只认精确 export.log）。
+  '^export[._-]?[a-z0-9]*\\.log$',
+].join('|'), 'i');
 function _pkgProjectDirsFromItems(items) {
   const dirs = [];
   try {
@@ -2354,18 +2477,30 @@ function _pkgScoreDir(dirAbs) {
   } catch (_) { return -1; }
   return score;
 }
-// 给定交付物推断出的候选工程名，找出同一主题下最完整的工程目录名。
-// 例：交付物登记在 iphone17-fps，但真正能玩的在 godot-fps —— 用关键词 fps 找到兄弟目录并挑分高的。
+// 给定交付物推断出的候选工程名，选出**这次真正该交付的工程目录**。
+//
+// ★★ 2026-12-11【M23】把「跨目录找同主题更完整工程」整段删掉 —— 它不是"优化"，是**错交付**。
+//   老板原话：「一直没给你核心文件，而是给了你一堆无关紧要的」。
+//   实测证据（桌面 6 个交付包的 `.douya-package` 标记）：
+//     · 飞机大战-20261211      → project:"godot-fps"
+//     · 那个猫跳猫-20261211    → project:"godot-fps"
+//     · 涂鸦跳跃主-20261211    → project:"godot-fps"
+//     · 贪吃蛇游戏-20261211    → project:"godot-fps"
+//     · 的真人游戏-20261211    → project:"godot-fps"
+//   4 个不同名字的文件夹里装的是**同一个旧工程 godot-fps**，而用户这次做的
+//   plane3d-godot / snake3d-godot / catjump3d-godot 一个都没交出去。
+//   根因：主题词取的是 `工程名.toLowerCase().split(/[^a-z0-9]+/)` —— `plane3d-godot` 拆出
+//   `['plane3d','godot']`，而 **`godot` 是引擎名不是主题词**，它 match 了工作区里所有 `*-godot`，
+//   再按"完整度打分"（有 build/windows/game.exe 的分数最高）挑中 godot-fps。
+//   于是"交付物在哪"这个事实被"哪个工程看起来更完整"顶掉了。
+//
+//   正确口径（也是老板的原则）：**交付物落在哪个工程目录，就交哪个**。
+//   不许替用户猜"你可能更想要那个更完整的" —— 猜错的代价是交付物根本不是他做的东西。
 function _pkgPickBestProjectDir(candidateDirs) {
   try {
     const root = path.resolve(AGENT_WORKSPACE);
-    const all = fs.readdirSync(root, { withFileTypes: true })
-      .filter((e) => e.isDirectory() && !e.name.startsWith('.') && !PKG_SKIP_DIRS.has(e.name))
-      .map((e) => e.name);
-    // ★ 2026-12-08 修误伤：交付物一级名若不是"真实存在的工程目录"（例如工作区根的
-    //   e2e_probe.txt、README.md），不得触发跨目录工程发现——否则 "probe" 会匹配到 godot-probe，
-    //   把整个无关工程拷进桌面。只有交付物确实落在某个工程目录里，才谈"找同主题更完整的工程"。
-    const GENERIC = new Set(['probe','test','tests','demo','tmp','temp','new','copy','sample','hello','e2e','app','web','src','dist','build','out','old','fix','bak','v1','v2']);
+    // 交付物一级名若不是"真实存在的工程目录"（工作区根的 e2e_probe.txt、README.md），
+    // 不得触发工程复制 —— 只有交付物确实落在某个工程目录里，才谈"交这个工程"。
     const hasProjectMark = (dirAbs) => {
       try {
         // 看两层：project.godot/exe 常在根，tscn/gd 常在 scenes/、scripts/ 子目录。
@@ -2382,40 +2517,45 @@ function _pkgPickBestProjectDir(candidateDirs) {
         return false;
       } catch (_) { return false; }
     };
-    let best = null, bestScore = -1;
+    // ① 交付物落在几个真实工程目录里 ⇒ 取**第一个**（候选按交付物登记顺序，Set 保序）。
+    //    多个候选说明一次任务动了两个工程，此时"第一个"= 最早落地的那个，比"打分最高的"更可解释。
     for (const cand of candidateDirs) {
-      // 候选本身必须是工作区里真实存在的目录，且看起来像工程（含 project.godot/exe/tscn/html）。
       const candAbs = path.join(root, cand);
-      const candIsRealProjectDir = all.includes(cand) && hasProjectMark(candAbs);
-      if (!candIsRealProjectDir) continue;
-      // 主题关键词：取工程名里足够独特的词（≥4 字母，排除通用词），如 iphone17-fps -> 无独特词则只认自己。
-      const toks = String(cand).toLowerCase().split(/[^a-z0-9]+/)
-        .filter((t) => t.length >= 3 && !GENERIC.has(t));
-      const family = all.filter((n) => {
-        const nl = n.toLowerCase();
-        return n === cand || toks.some((t) => nl.includes(t));
-      });
-      for (const name of family) {
-        // family 成员也必须有工程标志，避免把随便一个同名文件夹当工程。
-        if (!hasProjectMark(path.join(root, name))) continue;
-        const sc = _pkgScoreDir(path.join(root, name));
-        if (sc > bestScore) { bestScore = sc; best = name; }
-      }
+      try {
+        if (fs.existsSync(candAbs) && fs.statSync(candAbs).isDirectory() && hasProjectMark(candAbs)) return cand;
+      } catch (_) {}
     }
-    return best;
-  } catch (_) { return null; }  // 识别不出工程 ⇒ 交给兜底单文件分支，绝不瞎拷
+    // ② 交付物不在任何工程目录 ⇒ 返回 null，交给单文件兜底分支。**绝不跨目录猜**。
+    return null;
+  } catch (_) { return null; }
 }
+// ⚠️ `_pkgScoreDir` 保留但**不再被调用**：它服务的是上面已删掉的「跨目录打分挑最完整工程」。
+//    留着是为了将来做「工程健康度」这类**只给人看、不参与交付决策**的用途；
+//    ★ 别把它接回 `_pkgPickBestProjectDir` —— 那就是这一轮 4 次错交付的成因。
 // 递归复制整个工程目录到目标：跳过缓存/依赖/备份/测试垃圾。
 function _pkgCopyTree(src, dst) {
   let n = 0;
   fs.mkdirSync(dst, { recursive: true });
+  // ★★【M37】build/ 是 Godot 导出中间产物（实测旧 game.exe 109MB 被整棵带走）；
+  //   但老工程的交付 exe 也可能就产在 build/。判据：工程根 dist/ 已有 exe ⇒ build/ 纯冗余，跳过；
+  //   dist/ 没有 exe ⇒ 保留 build/（不能误伤"exe 就在 build/"的工程）。
+  let _distHasExe = false;
+  try {
+    const _dist = path.join(src, 'dist');
+    _distHasExe = fs.readdirSync(_dist, { withFileTypes: true })
+      .some((de) => de.isFile() && /\.exe$/i.test(de.name));
+  } catch (_) {}
   for (const e of fs.readdirSync(src, { withFileTypes: true })) {
-    if (PKG_SKIP_DIRS.has(e.name)) continue;
+    if (PKG_SKIP_DIRS.has(e.name) || PKG_SKIP_DIR_RE.test(e.name)) continue;
+    // M37：只在 dist/ 已有 exe 时跳 build/，老工程 exe 在 build/ 的不动。
+    if (_distHasExe && e.isDirectory() && e.name.toLowerCase() === 'build') continue;
     const sp = path.join(src, e.name), dp = path.join(dst, e.name);
     try {
       if (e.isDirectory()) n += _pkgCopyTree(sp, dp);
       else if (e.isFile()) {
         if (PKG_SKIP_EXT.has(path.extname(e.name).toLowerCase())) continue;
+        // 过程垃圾不带走（见 PKG_JUNK_NAME_RE 头注）；判据与"成果卡不收日志"同源思路。
+        if (PKG_JUNK_NAME_RE.test(e.name)) continue;
         fs.copyFileSync(sp, dp); n++;
       }
     } catch (_) { /* 单文件失败不影响整体 */ }
@@ -2430,6 +2570,33 @@ function _pkgClearIfOurs(dir) {
   } catch (_) {}
 }
 
+/**
+ * 桌面上是否已经有**这个工程**的交付文件夹（按 .douya-package 里的 project 认，不按文件夹名认）。
+ *
+ * ★ 2026-12-11【M23】为什么要按标记反查，而不是按名字：
+ *   名字是从"用户这句话"生成的（`desktopProjectName`），同一句话的措辞一变名字就变。
+ *   实测桌面同一天 5 个文件夹装的是同一个工程，就是因为按名字找永远找不到上一次那个。
+ *   工程身份（project = 工作区一级目录名）才是稳定锚点。
+ * @returns {string|null} 命中的绝对路径
+ */
+function _pkgFindExistingDirByProject(desk, project) {
+  try {
+    const want = String(project || '');
+    if (!want) return null;
+    for (const e of fs.readdirSync(desk, { withFileTypes: true })) {
+      if (!e.isDirectory()) continue;
+      const full = path.join(desk, e.name);
+      const marker = path.join(full, '.douya-package');
+      if (!fs.existsSync(marker)) continue;
+      try {
+        const j = JSON.parse(fs.readFileSync(marker, 'utf8')) || {};
+        if (String(j.project || '') === want) return full;
+      } catch (_) { /* 标记坏了就跳过这个文件夹，不删它 */ }
+    }
+  } catch (_) {}
+  return null;
+}
+
 function mirrorDeliverablesToDesktop(items, goal) {
   try {
     if (!Array.isArray(items) || !items.length) return null;
@@ -2437,14 +2604,21 @@ function mirrorDeliverablesToDesktop(items, goal) {
     if (!fs.existsSync(desk)) return null;
     const root = path.resolve(AGENT_WORKSPACE);
 
-    // === 优先：交付物来自某个工程目录 ⇒ 整工程复制到固定文件夹（同名覆盖）===
+    // === 优先：交付物来自某个工程目录 ⇒ 整工程复制到固定文件夹（同工程覆盖）===
     const candDirs = _pkgProjectDirsFromItems(items);
     if (candDirs.length) {
       const best = _pkgPickBestProjectDir(candDirs);
       if (best) {
         const srcDir = path.join(root, best);
         if (fs.existsSync(srcDir) && fs.statSync(srcDir).isDirectory()) {
-          const dir = path.join(desk, desktopProjectName(goal, best));
+          // ★★ 2026-12-11【M23】文件夹的锚点是**工程**，不是"这一句话"。
+          //   修之前：`desktopProjectName(goal, best)` 里 `goal` 优先 ⇒ 名字取"这句话的前 5 个字"
+          //   ⇒ 同一个工程换个说法就新建一个文件夹。实测桌面同一天堆了 5 个文件夹
+          //   （飞机大战 / 那个猫跳猫 / 涂鸦跳跃主 / 贪吃蛇游戏 / 的真人游戏），
+          //   `.douya-package` 里 project 全是 `godot-fps` —— 同一个工程的 5 份副本。
+          //   现在：先按 project 反查桌面上已有的交付文件夹，命中就**原地更新**；
+          //   一次都没交过才按需求措辞起名。这样"二次对话"永远落在同一个文件夹里。
+          const dir = _pkgFindExistingDirByProject(desk, best) || path.join(desk, desktopProjectName(goal, best));
           _pkgClearIfOurs(dir);                       // 只清我们自己上次的副本
           fs.mkdirSync(dir, { recursive: true });
           const count = _pkgCopyTree(srcDir, dir);
@@ -2456,10 +2630,12 @@ function mirrorDeliverablesToDesktop(items, goal) {
           const findExe = (d, rel, depth) => {
             if (depth > 4 || exeRel) return;
             for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-              if (PKG_SKIP_DIRS.has(e.name)) continue;
+              if (PKG_SKIP_DIRS.has(e.name) || PKG_SKIP_DIR_RE.test(e.name)) continue;
               const sp = path.join(d, e.name);
               if (e.isDirectory()) findExe(sp, rel ? rel + '/' + e.name : e.name, depth + 1);
-              else if (e.isFile() && /\.exe$/i.test(e.name)) { exeRel = rel ? rel + '/' + e.name : e.name; return; }
+              else if (e.isFile() && /\.exe$/i.test(e.name) && !PKG_JUNK_NAME_RE.test(e.name)) {
+                exeRel = rel ? rel + '/' + e.name : e.name; return;
+              }
             }
           };
           try { findExe(srcDir, '', 0); } catch (_) {}
@@ -2471,8 +2647,8 @@ function mirrorDeliverablesToDesktop(items, goal) {
             '整个工程已复制到此文件夹（工作区原件保留），共 ' + count + ' 个文件。',
             exeRel ? ('可直接运行：' + exeRel) : '（本工程无需 exe，直接用浏览器/引擎打开对应文件）',
             '',
-            '说明：本文件夹是豆芽交付副本，每次同一项目会直接覆盖更新；',
-            '已跳过缓存/依赖/备份/测试等无关文件。',
+            '说明：这是豆芽给同一个工程留的固定交付文件夹 —— 以后再改这个工程，会直接更新这里，',
+            '不会另建新文件夹；已跳过缓存/依赖/备份和改代码时的过程脚本、诊断日志。',
           ];
           try { fs.writeFileSync(path.join(dir, '交付清单.txt'), lines.join('\r\n'), 'utf8'); } catch (_) {}
           return { dir: dir, count: count, project: best };
@@ -6157,6 +6333,17 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
   {
     const g = resolveTaskGoal({ project, intentText });
     taskGoal = g.goal;
+    // ★ 2026-12-11【验收读不到目标 · 主修】这一行不是补丁的顺手活，它是本轮的真因：
+    //   验收侧（12417 行 `goalText`）读的是 `taskEntry.goal`，而这个字段**从来没被赋过值** ——
+    //   整份 backend.js 里它只出现在注释和那一处读取里，一次赋值都没有。
+    //   后果是 goalText 恒为 ''：`general_stack_match` 永远报「用户没有点名技术栈」、
+    //   `general_goal_numeric_consistent` 永远报「没有数值要求」，两条 must 判据**同时在跑、
+    //   同时不响**，而且都落在「不适用」这一档 —— 不计入失败 ⇒ verdict 照常 COMPLETE。
+    //   这正是「验收器在，但它是瞎的」：不是判据写错，是喂给判据的输入一直是空的。
+    //   为什么放在这里而不是 taskEntry 的字面量里：字面量在 `taskGoal` 换源**之前**执行，
+    //   那时它还只是 `clip(intentText, …)` 的临时值（见上面 6190 起的头注），
+    //   写进去等于把「另一份目标」冒充成验收基准。换源之后赋值，验收与执行才读的是同一份。
+    taskEntry.goal = taskGoal;
     taskGoalMeta = {
       source: g.source, originChars: g.originChars, turnChars: g.turnChars,
       totalChars: g.totalChars, truncated: g.truncated, projectId: g.projectId,
@@ -6729,7 +6916,23 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
   // 而是**上报**：甲读完卡点，要么给一条新的具体指令（continue），要么判停（stop），
   // 要么回头问用户要信息（ask_user）。上限 3 次 —— 甲每次都想不到新做法时，再续只是烧预算。
   let ctrlRounds = 0;
-  const CTRL_MAX_ROUNDS = 3;
+  // ══【M7 · 2026-12-11】甲"卡住喊话"默认关闭（0 = 不介入，撞墙如实收尾）══════════════════
+  // 依据（152 个真实 trace，AppData/Roaming/douya-claw/traces）：
+  //   · 甲介入过的 13 个任务完成率 15%（2/13）；没介入的 139 个 47%（65/139）。
+  //   · 20 轮以上的 16 个长任务里，**14 个甲一次都没被叫醒** —— 判停窗口被"成功一次"清零
+  //     （blockedWindowNoSuccess 要求窗口内 ok=0，而它中间写文件成功过），所以"救援"从没到岗。
+  //   · 每次真介入都走 restartWorker ⇒ 清空乙**全部对话** + turnTrace.length=0
+  //     ⇒ 乙失忆（不知道读过哪些文件、试过哪些方案、为什么错）+ 判停窗口重新计时
+  //     ⇒ 它只能重新列目录/读文件，再烧 4 轮。上限 3 次 ⇒ 最坏白烧 15 轮、失忆 3 次。
+  //   结论：这套"救援"方式是负资产。撞墙时让乙**带着完整记忆**说清卡在哪，比失忆重来有用。
+  // 想恢复：DOUYA_CTRL_MAX_ROUNDS=3 或 config.json 的 ctrlMaxRounds。
+  //   恢复前请先看上面那两行数字 —— 那是"开了它到底有没有用"的唯一证据。
+  const CTRL_MAX_ROUNDS = (() => {
+    const cv = Number(cfg && cfg.ctrlMaxRounds);
+    if (Number.isFinite(cv) && cv >= 0) return Math.floor(cv);
+    const v = Number(process.env.DOUYA_CTRL_MAX_ROUNDS);
+    return Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0;
+  })();
   let ctrlStopped = false;
   let ctrlUserMsg = '';      // 甲判停 / 要用户信息时的原话（收尾对用户说，不经过乙转述）
   // 甲判通过、但产物**种类**对不上需求 ⇒ 不抬终态。这里存下缺哪几类，
@@ -7003,12 +7206,75 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
     }
   } catch {}
 
+  // ══【M24 · 场景硬规矩按「本任务命中」注入，2026-12-11】══════════════════════════════
+  // 现场（trace task_mxir1qzz_lpjpt1 = M22 那轮全绿）：需求是「把游戏跳跃调高 20% + 重新导出 exe」。
+  //   34 轮里**每一轮**都带 28,073 字符 system，其中 7,394 字符是这六条：
+  //   部署传服务器 / 部署后浏览器验收 / 本机截图验收 / PPT 默认网页版 / 视频剪辑分流 / 域名被占用阶梯。
+  //   更要命的是**自相矛盾**（同一份 trace 里就能对出来）：
+  //     本轮真正发给模型的工具只有 13 个 —— file-list/read/search/write、image-info/ocr、
+  //     shell-exec、web-fetch、workflow_plan、request_material、clarify_requirements、
+  //     pick_local_files、find_skills；
+  //     而 system 在写「**必须调用** deploy-static / slides-generate / browser-verify / concat-video」。
+  //     连工具都没给，规矩却在命令它去调 —— 模型只能困惑，用户只能付钱。
+  //   为什么会出现：工具表早就做了渐进披露（lazyTools.js：50,341 → 5,000 字节/轮），
+  //     system 提示这半边没跟着做。**同一个优化只落在一半**，票据上就是
+  //     34 轮 × ~5,300 tokens ≈ 18 万 tokens 白送（M22 整轮才 8.4 万）。
+  //
+  // 判据（**关键词，不用 lazyTools.matchSkills**）：
+  //   第一版我直接拿 matchSkills 判「本任务会用哪些技能」，单测当场否掉 —— 那句「把游戏跳跃调高 20% +
+  //   重新导出 exe」命中了 8 个技能：ssh-exec / video-generate / browser-verify / db-query /
+  //   desktop-verify / godot / image-generate / mmm-shop-order，六段规矩只省掉一半。
+  //   原因是 matchSkills 为**召回率**优化（find_skills 宁可多给几条让模型自己挑），带 n-gram 降级，
+  //   拿它当"要不要注入"的闸门等于没有闸门。⇒ 这里改用**场景关键词**，窄、可解释、可测。
+  // 兜底：`!lazyOn`（没开工具披露 ⇒ 工具表是全量）、拿不到任务文本、正则抛错 ⇒ 一律 `true`（全注入）。
+  //   少一条规矩的代价（行为退化 + 返工）远大于多带 7,394 字符（六条本体；净省 6,765 = 7,394 − 环境读数增长 629）。
+  const _scopeText = (() => {
+    try {
+      const ms = (payload && payload.messages) || [];
+      const users = ms.filter((m) => m && m.role === 'user')
+        .map((m) => String(typeof m.content === 'string' ? m.content : '')).slice(-3).join('\n');
+      // 契约只取目标行前 400 字：契约里还有"验收/部署"之类的**流程词**，全文参与判定会自己把自己打开。
+      const goalLine = (Array.isArray(conversation) ? conversation : [])
+        .filter((m) => m && m.role === 'system' && /^【本任务方案/.test(String(m.content || '')))
+        .map((m) => String(m.content || '').slice(0, 400)).join('\n');
+      return (users + '\n' + goalLine).trim().toLowerCase();
+    } catch (_e24) { return ''; }
+  })();
+  /** 四类场景的触发词。改这里必须跑正反例：「导出 exe」不许开 deploy、「先把结果汇报给我」不许开 slides、「截个图」必须开 web。 */
+  const SCOPE_RE = {
+    deploy: /部署|上线|发布到|发到服务器|服务器|云主机|公网|域名|nginx|ssh|传上去|传到服务器|外网|站点/,
+    slides: /ppt|幻灯片|演示文稿|演示稿|演示材料|幻灯|路演|讲稿|deck|汇报.{0,6}(?:ppt|幻灯片|演示)/i,
+    video: /视频|剪辑|拼接|字幕|转场|音轨|mp4|ffmpeg|影片/i,
+    web: /网页|网站|页面|html|htm|css|浏览器|截.{0,2}图|截屏|预览|演示文稿|幻灯片|ppt|仪表盘|看板|前端/,
+  };
+  /**
+   * 这次任务需要哪一类场景规矩。
+   * 原逻辑是「技能装了就算」—— 53 个技能全装 ⇒ **恒真** ⇒ 每条规矩每轮都在，包括没给工具的那些。
+   * @param {'deploy'|'slides'|'video'|'web'} kind
+   */
+  const needScope = (kind) => {
+    if (!lazyOn) return true;               // 没开工具披露 ⇒ 工具表全量，规矩也该全在
+    if (!_scopeText) return true;           // 拿不到任务文本 ⇒ 不做判断
+    const re = SCOPE_RE[kind];
+    return re ? re.test(_scopeText) : true;
+  };
+  try {
+    taskTrace.record(taskId, 'sys/scoped-inject', {
+      lazyOn: !!lazyOn,
+      textLen: _scopeText.length,
+      scopes: {
+        deploy: needScope('deploy'), slides: needScope('slides'),
+        video: needScope('video'), web: needScope('web'),
+      },
+    });
+  } catch (_e24b) { /* 旁路 */ }
+
   // ===== ⑤ 部署后必须做浏览器验收（工具使用引导；只注入系统提示，不动 runAgentLoop 主流程）=====
   // 【部署能力引导】实测教训（2026-09-15 真机端到端）：给模型 41 个工具时，若只提供 deploy-static
   // 而不明确要求「用它」，模型会绕开技能、用 shell-exec 手写 `ssh` / `npm install ssh2` 自建上传脚本，
   // 结果在本机因缺依赖反复失败并耗尽 token 预算，网站根本没传上去。故在提示层写死「必须用现成技能」。
   // 仅在环境里真有部署类技能时注入（技能未就绪则不产生空指引）。
-  if (skills.some((s) => s && (s.id === 'deploy-static' || s.id === 'deploy-node'))) {
+  if (needScope('deploy')) {
     conversation.push({
       role: 'system',
       content:
@@ -7029,7 +7295,7 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
   // **只证明服务器应答了，不等于用户能用**（可能白屏、按钮没反应、控制台报错、资源 404）。
   // browser-verify 能力已交付，必须在提示层接上，否则豆芽永远只看到 200 就宣布"上线成功"。
   // 仅在环境里真有该技能时注入（技能未就绪则不产生空指引）。
-  if (skills.some((s) => s && s.id === 'browser-verify')) {
+  if (needScope('deploy')) {
     conversation.push({
       role: 'system',
       content:
@@ -7058,7 +7324,7 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
   //   (a) 说清「部署验收用公网 / 本地产物用回环」是两个场景、不冲突（老规矩一个字都不放宽）；
   //   (b) 给出可直接使用的确切地址，端口用真实的 PORT 拼进去（写占位符等于没给）。
   // 仅在环境里真有该技能时注入（技能未就绪则不产生空指引），与相邻块风格一致。
-  if (skills.some((s) => s && s.id === 'browser-verify')) {
+  if (needScope('web')) {
     conversation.push({
       role: 'system',
       content:
@@ -7089,7 +7355,7 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
   //   网页版（slides-generate）一次解开全部：CSS 可表达版面、可被 browser-verify 截图验收、可发链接分享。
   //   ⇒ 设为默认；只有在「明确要 .pptx 文件 / 对方要用 Office 改」时才走旧技能。
   // 仅在环境里真有该技能时注入（技能未就绪则不产生空指引）。
-  if (skills.some((s) => s && s.id === 'slides-generate')) {
+  if (needScope('slides')) {
     conversation.push({
       role: 'system',
       content:
@@ -7114,7 +7380,7 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
   //   ② 模型拿 concat-video 去做一条 5 秒的纯拼接 —— 起 MCP 会话、建工程、导出，
   //      比 ffmpeg 一条命令慢一个数量级。
   // 另外必须写死"没装就引导安装"，否则模型会以为工具坏了而反复重试。
-  if (skills.some((s) => s && s.id === 'concat-video')) {
+  if (needScope('video')) {
     conversation.push({
       role: 'system',
       content:
@@ -7138,7 +7404,7 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
   // (b) 旧版 deploy-static 只会"新开独立站点"，没有"挂到已有域名子路径"的能力。
   // (b) 已由 deploy-static 的 url_path 参数补齐；此处补 (a)：把默认路线与"不许问"写死。
   // 仅在环境里真有部署类技能时注入（技能未就绪则不产生空指引）。
-  if (skills.some((s) => s && (s.id === 'deploy-static' || s.id === 'deploy-node'))) {
+  if (needScope('deploy')) {
     conversation.push({
       role: 'system',
       content:
@@ -7830,8 +8096,17 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
       return [];
     }
     const added = [];
+    const _rejectedByFilter = [];
+    // ★ 2026-12-11【补账同样要过闸】：磁盘扫描回答的是「盘上变了什么」，不是「用户要的东西」。
+    //   实测：Godot 编译失败那轮，兜底扫出 262 份、拒掉 261 份，**恰好只留下 check_now.txt** ⇒
+    //   成果卡变成「本次成果已生成：check_now.txt」。两条判据缺一不可：
+    //   ① isRealArtifact（它不是用户要交付物就别上卡）；
+    //   ② 用户点名了产物种类时，种类对不上的一律不补（要 exe 却补个 .txt，等于自欺）。
+    const _needKinds = (() => { try { return needDeliverableKinds(); } catch { return []; } })();
     for (const p of ((disc && disc.paths) || []).slice(0, 10)) {
       if (deliverables.some((d) => d && d.path === p)) continue;
+      if (!isRealArtifact(p, lastUserText)) { _rejectedByFilter.push(p); continue; }
+      if (_needKinds.length && !kindsSatisfied(_needKinds, [p]).ok) { _rejectedByFilter.push(p); continue; }
       deliverables.push({ name: cleanName(path.basename(p)), path: p });
       added.push(p);
     }
@@ -7842,6 +8117,8 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
         source: (disc && disc.source) || '',
         exts: exts.length,
         rejected: ((disc && disc.rejected) || []).length,
+        rejectedByFilter: _rejectedByFilter.length,
+        needKinds: _needKinds,
         why: clip(String((disc && disc.why) || ''), 160),
       });
     } catch { /* 旁路 */ }
@@ -7865,8 +8142,12 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
     //   归一键见 deliveryProtocol.artifactPathKey（win 折大小写、其余平台不折）。
     const shown = dedupeArtifacts(deliverables.filter((d) => isRealArtifact(d && d.path, lastUserText)));
     if (shown.length) return shown;
-    // 兜底铁律不许变：过滤后为空 ⇒ 退回（去重后的）原数组，绝不给空白卡。
-    return dedupeArtifacts(deliverables);
+    // ★ 2026-12-11【拆掉「退回未过滤数组」这条兜底】：2026-10-21 立它时怕「写个 node 服务」被滤空；
+    //   实测的代价更贵 —— Godot 编译失败那轮，盘上唯一「新」的文本是 check_now.txt（报错日志），
+    //   过滤掉它以后旧代码把**原数组**原样发出去 ⇒ 界面写「本次成果已生成」+ 那个报错日志，
+    //   而同一屏状态栏写着「还没做完」。宁可显示「没有可交付产物」，也不许把诊断输出当成果。
+    //   空数组由 send() 在出站口整条挡掉（不发空卡）。
+    return [];
   };
 
   // ===== 统一工具调用协议（参数体检 → 执行 → 失败归因 → 记账 → 连续失败升级换方案）=====
@@ -8857,7 +9138,13 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
     //   删掉：AC-AO 统一由 applyLocalCors 决定（白名单回显 / 无 Origin 就不发）。
   });
   // 所有事件都走缓冲（带 seq），断线重连时按 seq 补发；写连接只在有客户端时发生。
-  const send = (obj) => taskStream.push(stream, obj);
+  // ★ 2026-12-11【空成果卡不许出站】：前端 `V.role==="deliverable"` 的渲染**没有** items 判空，
+  //   items=[] 也会画出「 本次成果已生成」+ 空列表。
+  //   配合下面 deliverablesForUser() 不再退回未过滤数组，空卡必须挡在出站口 —— 一处判据，覆盖全部调用点。
+  const send = (obj) => {
+    if (obj && obj.type === 'deliverables' && !(Array.isArray(obj.items) && obj.items.length)) return undefined;
+    return taskStream.push(stream, obj);
+  };
 
   // 进度只许前进，不许回跳（模型工具顺序可能乱序，回跳会让用户以为卡死）
   let lastProgress = 0;
@@ -9989,12 +10276,111 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
   //   否则用户回一句「按你说的」，`_needContract` 判 false（那不是个产出型请求）⇒ 甲不跑 ⇒
   //   乙拿着「按你说的」这四个字干活，方案全丢。这是本机制唯一会导致灾难的断点，必须先判。
   const _pendingClarify = pendingPlanConfirm;
-  const _needContract = !!intentText
+  // ★★【M10 · 2026-12-11】顺序改了：**先算路由，再判要不要叫甲**。
+  //   原顺序是「先判产物型请求，再算路由」，于是漏掉整整一类需求：
+  //   「贪吃蛇做一个 3D的」10 个字，既没有"文件/文档"，也不含 M9 那六类产物词
+  //   （"贪吃蛇"当时不在词表里）⇒ _needContractRaw=false ⇒ **甲根本不出场**
+  //   ⇒ M6 的立项三问、askPolicy、M8 的任务路由三层全部空转。
+  //   路由判 PROJECT 本身就是"这是造物/工程"的客观证据（命中 3D / 游戏 / 引擎 / 关卡…），
+  //   必须和产物词同等看待，不能因为它不是"文件"就当成闲聊。
+  const _route0 = taskRouter.classify(intentText);
+  const _needContractRaw = !!intentText
     && !isInternalRun
     && (WANTS_FILE_OUTPUT.test(intentText) || MAKE_FILE_RE.test(intentText) || _pendingClarify
-        || namesDeliverableKind(intentText) || namesWritableFile(intentText))
+        || namesDeliverableKind(intentText) || namesWritableFile(intentText)
+        || _route0.scope === taskRouter.SCOPE.PROJECT)
     && !READ_ONLY_HINTS.test(intentText);
-  if (_needContract) {
+  // ★★【M8 · 2026-12-11】规则先判这条路该不该走，再决定要不要叫甲 ──────────────
+  // 为什么要在 _needContract 外面再套一层：_needContract 只回答"这是不是一个产出型请求"，
+  // 它回答不了"这个产出要不要拆"。「给我做个 3D 游戏」和「建个文件内容是 abc123」在它眼里
+  // 是同一类，都调用一次 85 秒的甲。taskRouter.classify 补的就是这个区分。
+  // ★ M10：_route0 已在上面声明（_needContractRaw 要用它），此处不再重复，否则重复声明报错。
+  // 纯问答（我是谁 / 介绍一下你自己）压掉甲：甲对它没有任何帮助，只会把一段对话
+  // 变成"要产出文件"的活。_pendingClarify 时绝不压 —— 那是用户在回答甲的提问，必须定稿。
+  const _needContract = _needContractRaw
+    && !(_route0.scope === taskRouter.SCOPE.CHAT && !_pendingClarify);
+  // ★★【M8 · 2026-12-11】纯问答：不给契约，反而要**明确禁止用工具** ──────────────
+  // 这条治的是一个很不体面的失败：`用 120 字左右介绍一下你自己，只回答，不要用任何工具`
+  // 实际跑了 **5 轮 incomplete**。用户已经明说"不要用任何工具"，它还是去翻工具、找文件、
+  // 说"我先看看"—— 因为系统提示从头到尾都在要求它"完成任务、产出交付物"，那句话只是用户说的，
+  // 在指令层级上压不住 system。所以必须由 system 自己把话说死，而且要说清"本条优先于其他规则"。
+  // ══【M10 · 2026-12-11】「需求没问清」硬闸门的判据与问题清单 ═══════════════
+  // 病根：gateTier 对「贪吃蛇做一个 3D的」判出 tier=confirm、ambiguous=true，**判得对**，
+  //   但这个结论只 record 进 trace；三处消费点全在「模型主动调用 clarify_requirements」
+  //   的分支里 —— 模型不调，就没有任何人问。实测 22 次工具调用、0 次 clarify。
+  // 这里只准备判据，真正的拦截在工具执行循环里（见 m10/clarify-lock）。
+  // 逃生口三个，缺一个都会把任务锁死：
+  //   · 用户明说"别问了/直接做" ⇒ 不问（那是明确授权，不是要我们再确认一遍）
+  //   · unattended ⇒ 不问（没人可答，拦了只会白等 90 秒）
+  //   · 没有具体可问的问题 ⇒ 不问（锁了也只能让模型干等着）
+  const M10_SIDE_EFFECT = /^(?:file-write|shell-exec|ssh-exec|db-query|package-app|godot|excel-edit|excel-generate|docx-generate|ppt-generate|slides-generate|image-generate|image-edit|poster-generate|media-edit|miniprogram-scaffold|project-scaffold|deploy-static|deploy-node)$/;
+  const M10_NO_ASK_RE = /(别问|不用问|不要问|直接做|直接干|按你的(想法|判断|意思)|你决定|随便)/;
+  // ★★【M14 · 2026-12-11】技术选型：先算一个"不带环境"的结论（纯函数，微秒级）。
+  //   为什么要在这里算、而不是等 probeEnvForTask：
+  //     ① M10 闸门和 buildContract 都发生在 probe 之前（probe 要 3 秒，放前面会拖慢
+  //        用户看到"我的方案"的时间）；
+  //     ② 这两处都需要选型结论 —— 闸门靠它决定"要不要问形态"，契约靠它写进 plan 第一条。
+  //   环境只影响"本机装没装、要补什么"，**不影响选哪个技术**（那是需求特征决定的）。
+  //   所以先用无 env 的版本跑通流程，等 probe 回来再算一次带 env 的，用它生成注入文本。
+  const _pick0 = (() => { try { return techPick.infer(intentText, null); } catch (e) { return null; } })();
+  const _m10Gate = (() => {
+    const on = (gateTier.ambiguous === true || gateTier.tier === TIER.CONFIRM)
+      && !unattended
+      && _route0.scope !== taskRouter.SCOPE.CHAT
+      && !M10_NO_ASK_RE.test(String(intentText || ''));
+    if (!on) return { block: false, tries: 0, hints: [] };
+    let hints = [];
+    // ★ M14：把选型结论传进去 —— 已定的形态不再问（事故里第 1 问就是「你想怎么打开它」）。
+    try { hints = taskRouter.clarifyQuestions(intentText, _route0, _pick0); } catch (e) { hints = []; }
+    if (!hints.length) return { block: false, tries: 0, hints: [] };
+    return { block: true, tries: 0, hints: hints };
+  })();
+  if (_m10Gate.block) {
+    try {
+      taskTrace.record(taskId, 'm10/clarify-gate', {
+        tier: gateTierLabel(), ambiguous: gateTier.ambiguous === true,
+        scope: _route0.scope, hints: _m10Gate.hints.map((x) => x.q), goal: clip(intentText, 120),
+      });
+    } catch (e) { /* 旁路 */ }
+    console.log('[m10] 需求未澄清：已上锁，先问 ' + _m10Gate.hints.length + ' 条');
+  }
+  if (_route0.scope === taskRouter.SCOPE.CHAT && !_pendingClarify) {
+    conversation.unshift({
+      role: 'system',
+      content: [
+        '【这是一次纯对话，不是任务 —— 本条优先于其他一切规则】',
+        '用户这句话只是在问你一件事，他不需要任何文件、不需要任何产物、不需要方案。',
+        '· 不许调用任何工具：不许写文件、不许列目录、不许执行命令、不许搜索技能。',
+        '· 直接用你已有的知识回答，一次说完；不要说"我先看看""让我确认一下"再开新的一轮。',
+        '· 答完就结束。这一轮不产生交付物，也不需要自检或验收。',
+        '· 如果这件事你确实不知道（例如需要本机实时数据），就直说不知道，不要假装去查。',
+      ].join('\n'),
+    });
+    try {
+      taskTrace.record(taskId, 'agentA/chat-passthrough', {
+        scope: _route0.scope, why: _route0.why, toolsForbidden: true, goal: clip(intentText, 120),
+      });
+    } catch (e) { /* 旁路 */ }
+    console.log('[route] 纯问答：跳过甲、禁用工具  <-  ' + clip(intentText, 60));
+  }
+  if (_needContract && _route0.scope === taskRouter.SCOPE.SIMPLE && !_pendingClarify) {
+    // ══【M8 快速通道】完全匹配简单分类 ⇒ 乙自己闭环，不叫甲 ═══════════════════
+    // 判据来自 taskRouter.classify，是纯函数：单动作 + 单对象 + 无工程词 + 无造物动词。
+    // 实测 152 条真实需求里 34% 命中，其中绝大多数是「建个文件内容 X」「告诉我 node 版本」这类
+    // 2-3 轮就能干完的活；原链路为它们各花 85 秒调一次甲，产出还是一份把一句话拆成三行的 plan。
+    // 契约仍要注入（乙的纪律写着「plan 是唯一依据，不许自己想」），但由规则生成而不是模型生成 ——
+    // 对这类需求，任何拆解都是噪音，原话本身就是最准的步骤。
+    demandContract = taskRouter.minimalContract(intentText, _route0, _pick0);
+    const _injectFast = roleAgents.injectContractPrompt(demandContract);
+    if (_injectFast) conversation.unshift({ role: 'system', content: _injectFast });
+    try {
+      taskTrace.record(taskId, 'agentA/skip-fastpath', {
+        scope: _route0.scope, why: _route0.why, len: _route0.len,
+        savedModelCall: true, goal: clip(intentText, 120),
+      });
+    } catch (e) { /* 旁路 */ }
+    console.log('[route] 快速通道跳过甲：' + _route0.why + '  ->  ' + clip(intentText, 60));
+  } else if (_needContract) {
     try {
       const _history = (payload && Array.isArray(payload.messages))
         ? payload.messages.filter((m) => m && (m.role === 'user' || m.role === 'assistant'))
@@ -10041,6 +10427,8 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
         askedBefore: _askedBefore,
         clarifyRound: _clarifyRound,
         maxClarifyRounds: roleAgents.CLARIFY_MAX_ROUNDS,
+        // ★ M14：把已算好的选型结论带进去 —— 契约靠它写 plan 第一条 + 决定不问形态。
+        techPick: _pick0,
         // 运行环境事实：甲不许猜路径（实测它会把 Windows 的产物写到 /Users/...）。
         env: (() => {
           try {
@@ -10059,6 +10447,35 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
       clearLongPhase();   // 甲已说完（或失败）⇒ 后面走方案展示/落盘，不该再显示"在理清需求"
       if (_built && _built.ok && _built.contract) {
         demandContract = _built.contract;
+        // ★★【M8 · 2026-12-11】契约审计：把甲的自由发挥和"拿不准"显式挑出来 ──────────
+        // 三件事，全部由规则做（不看模型的自我评价）：
+        //   ① 甲自己编的禁令降级为提示。真实事故：用户只说「顺便告诉我 node 版本」，
+        //      甲写出「禁止：执行命令行」塞进 constraints，乙严格照办 ⇒ 0 次工具调用 ⇒
+        //      最后回「因当前环境禁止执行系统命令，无法获取 node 版本」。用户以为软件坏了。
+        //   ② 甲标出的 ambiguities 收上来。此前**全项目零消费**（只在 roleAgents:305 归一化过），
+        //      所以"拿不准"在用户看来就是"闷头干"—— 这正是老板说的缺的那一环。
+        //   ③ auditScope 复核：甲嘴上说简单、plan 里却在编译/开引擎时，按棘轮升级。
+        const _audit = taskRouter.route(_intakeText || intentText, demandContract);
+        if (_audit.constraintsDemoted.length) {
+          demandContract.constraints = _audit.constraintsToKeep;
+          demandContract.constraintsDemoted = _audit.constraintsDemoted;
+          try {
+            taskTrace.record(taskId, 'agentA/invented-bans', {
+              demoted: _audit.constraintsDemoted.map((x) => x.text),
+              keptCount: _audit.constraintsToKeep.length,
+            });
+          } catch (e) { /* 旁路 */ }
+          console.log('[route] 甲自造禁令降级为提示：' + _audit.constraintsDemoted.map((x) => x.text).join(' / '));
+        }
+        demandContract.uncertain = _audit.uncertain;
+        demandContract.scopeAudited = _audit.scope;
+        if (_audit.scope !== _route0.scope) {
+          try {
+            taskTrace.record(taskId, 'agentA/scope-upgrade', {
+              from: _route0.scope, to: _audit.scope, why: _audit.why,
+            });
+          } catch (e) { /* 旁路 */ }
+        }
         // ★★ 2026-12-10【授权归甲，不归正则】══════════════════════════════════════════
         // 老板的核心要求是"甲负责理解，乙只执行"。那就不能出现"甲已经把方案写得很清楚，
         // 却因为意图闸门的正则把'不要改内容、不要新建其他文件'读成整轮禁令，乙 6 次写盘全被拦"
@@ -10098,7 +10515,41 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
         } else {
         // 甲在说话：展示第①次翻译的产物给用户，让他们知道豆芽理解对了没有（绕过缓冲，直发）。
         try { await sendCommAsStream(_built.text + '\n\n'); } catch { /* 展示失败不影响执行 */ }
+        // ★ M8：把"拿不准"主动说出来，而不是闷头干完再让你发现不对。
+        // 数据源是甲自己写的 ambiguities（它一直有说，只是以前没人看）。
+        if (demandContract.uncertain && demandContract.uncertain.has) {
+          const _uLines = ['【这几处我拿不准，先跟你说一声】'];
+          demandContract.uncertain.items.forEach((x, i) => _uLines.push('  ' + (i + 1) + '. ' + x));
+          _uLines.push('我按最保守的做法往下走；哪一条你想改，随时打断我。');
+          try { await sendCommAsStream(_uLines.join('\n') + '\n\n'); } catch (e) { /* 文案发不出不影响执行 */ }
+        }
+        // ★ M8：甲自己加的谨慎，要跟用户说清"这不是你要求的"，否则用户会以为是自己被限制了。
+        if (demandContract.constraintsDemoted && demandContract.constraintsDemoted.length) {
+          const _bLines = ['【有一条我得说明：这是我自己加的谨慎，不是你要求的】'];
+          demandContract.constraintsDemoted.forEach((x) => _bLines.push('  · ' + x.text));
+          _bLines.push('所以我只当提醒、不当硬要求 —— 该跑的命令我还是会跑。');
+          try { await sendCommAsStream(_bLines.join('\n') + '\n\n'); } catch (e) { /* 同上 */ }
+        }
         try { taskTrace.record(taskId, 'agentA/contract', { model: commModel, ok: true, separateChannel: commSeparateChannel, baseHost: (commBaseURL || '').replace(/^https?:\/\//, '').split('/')[0], planSteps: (demandContract.plan || []).length, questionsDropped: demandContract.questionsDropped || null }); } catch { /* 旁路 */ }
+        // ★★【M13】环境事实：**在模型判断"有没有通道"之前**把真实读数放进上下文 ────────
+        // 顺序要紧：先 unshift 环境、再 unshift 契约 ⇒ 契约在前（纪律）、环境在后（事实）。
+        // 注入之后无论 commMode 怎么清空历史，两条都是 system，都会保留。
+        //
+        // ★★【M14】这里同时拿到带环境的技术选型结论（_probe.pick / _probe.techText）。
+        //   为什么要覆盖 demandContract.techChoice：契约是用"无 env 版"的 _pick0 生成的，
+        //   那份结论不知道本机装没装 Godot、装在哪。带 env 的这版才知道
+        //   「本机已有 Godot 4.7：C:\...\Godot_v4.7-stable_win64.exe（不在 PATH）」
+        //   —— 这一行是执行员少走 38 轮弯路的全部依据，必须用这一版。
+        const _probe = await probeEnvForTask(_intakeText || intentText, taskId);
+        const _envText = _probe && _probe.envText ? _probe.envText : '';
+        if (_envText) conversation.unshift({ role: 'system', content: _envText });
+        // 技术选型结论：只在"已经算定、不需要问用户"时注入。
+        // 判不出来的（askUser）不注入 —— 那种情况由 M10 闸门去问一句，
+        // 硬塞一个瞎猜的结论只会让执行员照着错的方向做三小时。
+        if (_probe && _probe.pick && _probe.pick.ok && !_probe.pick.askUser) {
+          demandContract.techChoice = _probe.pick;
+          if (_probe.techText) conversation.unshift({ role: 'system', content: _probe.techText });
+        }
         // 把契约作为纯交接物注入执行 agent（独立 system，不含方案员的推理）。
         const _inject = roleAgents.injectContractPrompt(demandContract);
         if (_inject) conversation.unshift({ role: 'system', content: _inject });
@@ -10116,7 +10567,9 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
             content: '（这是一次**重新开始**：接下来的工作只依据上面 system 里的方案，'
               + '之前的历史对话一律不算数。现在按方案开工，逐条照做。\n\n'
               + '【本轮任务原话】\n' + clip(_intakeText || intentText || taskGoal || '', 3000) + '\n\n'
-              + '做完只报读数（文件路径+字节数 / 命令输出关键行 / 返回码）；某一步做不下去就停下、如实报原始报错，由甲决定下一步。）',
+              + // ★ M11：原句「做不下去就停下，由甲决定下一步」—— 甲的介入配额是 0（M7），
+              //   这话等于教乙卡住后死等。换路归乙，停下来只报原始报错。
+              '做完只报读数（文件路径+字节数 / 命令输出关键行 / 返回码）。某一步做不下去，先自己换一条路再试；两条路都走不通才停下、如实报原始报错。）',
           }]);
           try { taskTrace.record(taskId, 'agentA/first-dispatch-reset', {
             reason: 'first-dispatch', keptSystem: _sysOnlyFirst.length, memoryReset: true,
@@ -10200,18 +10653,130 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
       // 一笔 token 都还没花在干活上。
       if (clarifyPause && turn === 0) {
         const _c = clarifyPause;
-        const _qText = roleAgents.formatContractForUser(_c, { asking: true, holding: clarifyHold });
+        const _hasQ = !!( _c.questions && _c.questions.length) && !clarifyHold;
+        // ★★【M12 · 2026-12-11】问句改成可点的选项卡（老板：这个不是选择题，最好跳出来点击选择的）
+        // 病根：M11 把提问挪到规则生成后，只走了 sendCommAsStream 发纯文本这一条路 ——
+        //   「1. 怎么打开？A… B… C…」，用户得自己敲「1A 2B 3B」。
+        //   而 clarify_requirements 工具那条路早就有结构化卡片（send({type:'clarify'}) +
+        //   waitClarify），前端 .msg-clarify 会把 options 渲染成 opt-chip 按钮，一直没被用上。
+        // 现在复用同一条通道：正文只留方案 + 一句话（card:true），问题交给卡片；
+        //   答了就直接重建契约、注入、**本轮继续开工** —— 不让用户「点完还要再发一条」。
+        const _qText = roleAgents.formatContractForUser(_c, { asking: true, holding: clarifyHold, card: _hasQ });
         try { await sendCommAsStream(_qText); } catch { /* 文案发不出去也要落终态 */ }
-        taskEntry.current = { step: taskEntry.stepNo, skill: 'plan', status: 'awaiting-user' };
-        // BLOCKED 的语义就是「需要你提供一个东西」，正是这里发生的事；不许记成 PARTIAL（那是做坏了）。
-        endStatus = 'blocked';
-        terminalStateFinal = TERMINAL.BLOCKED;
-        terminalReason = clarifyHold ? 'user-holds' : 'clarify-asked';
-        persistTask(endStatus);
-        sendPhase('done', terminalLabel(TERMINAL.BLOCKED), 100,
-          { state: terminalStateFinal, reason: terminalReason, awaitingUser: true });
-        console.log('[agentA/ask-plan] 开工前确认：' + _c.questions.length + ' 个问题，本轮不开工');
-        return;
+        let _m12Ans = null;
+        let _m12Cid = '';
+        if (_hasQ) {
+          _m12Cid = genId('clarify');
+          const _m12Qs = _c.questions.map((q) => ({
+            // 「你不说我就按这个来」必须跟着问题一起显示：卡片只认 q / options（前端不渲染 def），
+            // 不把它拼进问题正文，用户就再也看不到默认值 —— 而那正是他"懒得选"时的依据。
+            q: q.def ? (q.q + '（不说我就按：' + q.def + '）') : q.q,
+            options: (q.options || []).slice(0, 8), def: q.def || '', allowFree: true,
+          }));
+          try {
+            send({
+              type: 'clarify', id: _m12Cid, questions: _m12Qs,
+              context: '动手前先对齐一下：点选项就行（拿不准就点「其他」，自己在下面写）；点「跳过」我按上面写的默认来',
+            });
+          } catch (e) { /* 前端没接上就走超时兜底 */ }
+          _m12Ans = await waitClarify(_m12Cid, 300000, taskId);
+          try { send({ type: 'clarify_result', id: _m12Cid, cancelled: _m12Ans == null }); } catch (e) { /* 旁路 */ }
+          try {
+            taskTrace.record(taskId, 'm12/clarify-card', {
+              id: _m12Cid, answered: _m12Ans != null,
+              len: _m12Ans == null ? 0 : String(_m12Ans).length,
+              nQuestions: _m12Qs.length,
+              nOptions: _m12Qs.reduce((a, x) => a + (x.options || []).length, 0),
+            });
+          } catch (e) { /* 旁路 */ }
+          // 用户可能不等卡片、直接在输入框发一条 ⇒ 那条会起新任务，这条旧的别再去落终态覆盖它。
+          if (await bailIfAborted(null)) return;
+        }
+        if (_m12Ans != null) {
+          // 前端回传的形态：「• 问题」/「→ 选项」/「补充：xxx」三行制。三种"没真答"要当跳过处理：
+          //   ① 全都没选（→ (未选)）；② 选了「其他」但补充框是空的；③ 只点了「跳过」。
+          let _ansTxt = String(_m12Ans).split('\n').filter((l) => !/→\s*\(未选\)/.test(l)).join('\n').trim();
+          if (!/补充：/.test(_ansTxt)) _ansTxt = _ansTxt.replace(/→\s*其他\s*/g, '').trim();
+          if (!/→/.test(_ansTxt) && !/补充：/.test(_ansTxt)) _ansTxt = '';
+          const _ansLine = _ansTxt ? ['用户对开工前确认的回答：' + _ansTxt.replace(/\n+/g, '；')] : [];
+          // 契约重新定稿：规则生成，0 次模型调用（甲的需求理解已在 M11 退场）。
+          // clarifyRound=1 ⇒ buildContract 内部把 questions 清空，本轮不会再问一遍（问过一轮就够了）。
+          try {
+            const _rb = await roleAgents.buildContract({
+              baseURL: commBaseURL, apiKey: commApiKey, model: commModel,
+              userText: intentText,
+              identity: payload && payload.username ? ('当前使用者：' + payload.username) : undefined,
+              history: '', askedBefore: true, clarifyRound: 1, maxClarifyRounds: 1,
+              // ★ M14：答复轮也要带选型结论，否则重建的契约丢了 techChoice，
+              //   方案文本里"用什么做：Godot 4"那一行会消失，执行员也就拿不到选型约束。
+              techPick: _pick0,
+            });
+            if (_rb && _rb.ok && _rb.contract) demandContract = _rb.contract;
+          } catch (e) { /* 重建失败就沿用原契约，答复照样进 constraints */ }
+          demandContract.constraints = (demandContract.constraints || []).concat(_ansLine);
+          clarifyPause = null;
+          // ★★【M13 · 2026-12-11】补一个漏掉的状态位 —— M12 的回归就在这里。
+          //   clarifyDone 原本只在「模型主动调 clarify 工具」的两处分支里置 true（:13149 / :13186）。
+          //   M12 把问询改成**后端直接发卡片**，走的是另一条路，没置这个位 ⇒ 用户答完之后
+          //   M10 闸门（:12773）仍然认为"需求没对齐"，继续拦 file-write / shell-exec ⇒
+          //   模型 5 次工具调用全部被挡、一个文件都写不出来，最后说「系统没开放存文件和跑命令的权限」，
+          //   验收据此判 failureLayer=environment。
+          //   实测 trace task_mxinbzcz_b2kch3：env/probe 跑通了、卡片也答了，但 turns=4 / toolCalls=5 /
+          //   deliverables=0 / verdict=environment —— 用户看到的就是"啥也没干"。
+          //   规则函数从"备用"变"唯一入口"时必须把副作用一起搬过来，这条就是漏搬的那一个。
+          clarifyDone = true;
+          // ★ M13：答复轮会按 system 重建 conversation，环境事实必须跟着重注入
+          //   （envProbe 90 秒内缓存，这次调用几乎零开销；用户答完卡片才是真正开工的那一刻）
+          // ★ M14：技术选型同样要重注入 —— 这是真正开工的那一刻，最不能丢的一条。
+          const _probe2 = await probeEnvForTask(intentText, taskId);
+          const _envText2 = _probe2 && _probe2.envText ? _probe2.envText : '';
+          if (_envText2) conversation.unshift({ role: 'system', content: _envText2 });
+          if (_probe2 && _probe2.pick && _probe2.pick.ok && !_probe2.pick.askUser) {
+            demandContract.techChoice = _probe2.pick;
+            if (_probe2.techText) conversation.unshift({ role: 'system', content: _probe2.techText });
+          }
+          const _inj = roleAgents.injectContractPrompt(demandContract);
+          if (_inj) conversation.unshift({ role: 'system', content: _inj });
+          if (commMode) {
+            const _sysOnly = conversation.filter((m) => m && m.role === 'system');
+            conversation = _sysOnly.concat([{
+              role: 'user',
+              content: '（这是一次**重新开始**：接下来的工作只依据上面 system 里的方案，'
+                + '之前的历史对话一律不算数。现在按方案开工，逐条照做。\n\n'
+                + '【本轮任务原话】\n' + clip(intentText || taskGoal || '', 3000) + '\n\n'
+                + (_ansTxt ? '【用户刚确认的选择（以此为准）】\n' + clip(_ansTxt, 1200) + '\n\n' : '')
+                + '做完只报读数（文件路径+字节数 / 命令输出关键行 / 返回码）。某一步做不下去，'
+                + '先自己换一条路再试；两条路都走不通才停下、如实报原始报错。）',
+            }]);
+          }
+          try {
+            taskTrace.record(taskId, 'm12/clarify-answered', {
+              id: _m12Cid, len: _ansTxt.length, continued: true,
+              planSteps: (demandContract.plan || []).length,
+            });
+          } catch (e) { /* 旁路 */ }
+          try { await sendCommAsStream(_ansTxt ? '收到，按你说的来。\n\n' : '好，按默认来。\n\n'); } catch (e) { /* 旁路 */ }
+          console.log('[m12/clarify] 已收到答复（' + _ansTxt.length + ' 字），本轮继续开工，不再让用户重发');
+        } else {
+          // 超时 / 取消 / 没前端：退回原来的"落 blocked 等下一轮"路径，用户还可以直接打字回答。
+          // 落终态前再确认一次任务没被中止 —— 用户可能在等卡片期间又发了一条，那是新任务，
+          // 这条旧任务不许去把它的状态覆盖成「卡住了」。
+          if (await bailIfAborted(null)) return;
+          try {
+            const _qText2 = roleAgents.formatContractForUser(_c, { asking: true, holding: clarifyHold });
+            if (_qText2) await sendCommAsStream(_qText2 + '\n\n');
+          } catch (e) { /* 旁路 */ }
+          taskEntry.current = { step: taskEntry.stepNo, skill: 'plan', status: 'awaiting-user' };
+          // BLOCKED 的语义就是「需要你提供一个东西」，正是这里发生的事；不许记成 PARTIAL（那是做坏了）。
+          endStatus = 'blocked';
+          terminalStateFinal = TERMINAL.BLOCKED;
+          terminalReason = clarifyHold ? 'user-holds' : 'clarify-asked';
+          persistTask(endStatus);
+          sendPhase('done', terminalLabel(TERMINAL.BLOCKED), 100,
+            { state: terminalStateFinal, reason: terminalReason, awaitingUser: true });
+          console.log('[agentA/ask-plan] 开工前确认：' + _c.questions.length + ' 个问题，本轮不开工');
+          return;
+        }
       }
       // token 预算护栏：命中则不再发起任何模型调用，如实说明「因超出预算停止」（不许说成已完成）
       if (isOverBudget()) { await reportBudget(); return; }
@@ -12027,7 +12592,7 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
             // ★ 2026-11-09：验收需要**需求原文**才能判「点名的技术栈」。
             //   来源用 taskEntry.goal（项目账里钉住的初始目标），不读对话历史——
             //   历史会被压缩，goal 不会（与「执行侧与验收侧读同一份目标」同一纪律）。
-            goalText: String((taskEntry && taskEntry.goal) || ''),
+            goalText: String((taskEntry && taskEntry.goal) || taskGoal || ''),
             runtime: runtimeEvidence.summary({
               artifacts: genClaimed.concat(genDisc.paths.filter((p) => genClaimed.indexOf(p) < 0)),
               expectsRuntime: runtimeRequired,
@@ -12444,6 +13009,40 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
         // 事件 id：__tool__ 与 __tool_result__ 必须同 id（前端按 id 配对「调用中→结果」）；
         // tc.id 缺失时退回 genId('tool')，两条路都要有。
         const evtId = tc.id || genId('tool');
+
+        // ===== 【M10 · 2026-12-11】需求没问清：先问再动手 =====
+        // 与意图闸门 / 工具熔断器**同一位置纪律**：在所有执行分支之前，continue 掉而不是只打日志。
+        // 拦的是「会产生副作用或产物的动作」，只读探查（file-list / file-read / web-fetch）照旧放行 ——
+        // 先把环境看清再问，是合理的；写文件/跑命令才是"下注"。
+        // 连拦两次仍未提问 ⇒ 放行（模型可能没有澄清通道，或执意要动手）；宁可漏拦一次，
+        // 也不能把任务锁死在一个它答不出来的问题上。
+        if (_m10Gate.block && !clarifyDone && !wrapUpMode && M10_SIDE_EFFECT.test(name)) {
+          if (_m10Gate.tries < 2) {
+            _m10Gate.tries += 1;
+            const _qs = _m10Gate.hints || [];
+            const _qText = _qs.map((x, i) => (i + 1) + '. ' + x.q
+              + (x.options && x.options.length ? '（' + x.options.join(' / ') + '）' : '')).join('\n');
+            conversation.push({ role: 'tool', tool_call_id: tc.id, content:
+              '【这一步没有执行：需求还没问清】\n'
+              + '你准备跑 `' + name + '`，但用户这句话里有几处没定，猜错方向整件事就白做了：\n'
+              + (_qText || '（需求本身有歧义）') + '\n\n'
+              + '现在请立刻调用 clarify_requirements，把上面这些问题原样问出去'
+              + '（questions 数组，每项 {q, options:[三个选项], default:"推荐值"}），'
+              + '拿到用户答复之后再动手。\n'
+              + '不许先做一版「我先猜着做」再问 —— 那等于让用户替你验证你的猜测。' });
+            markStep(name, false, '需求未澄清（CONFIRM 档）：先问再动手，已拦下', 'skipped');
+            try {
+              taskTrace.record(taskId, 'm10/clarify-lock', {
+                tool: name, tries: _m10Gate.tries, hints: _qs.map((x) => x.q),
+              });
+            } catch (e) { /* 旁路 */ }
+            console.log('[m10] 拦下 ' + name + '：需求未澄清，先问');
+            continue;
+          }
+          _m10Gate.block = false;
+          try { taskTrace.record(taskId, 'm10/clarify-lock-released', { tool: name }); } catch (e) { /* 旁路 */ }
+          console.log('[m10] 连拦两次仍未提问，放行 ' + name);
+        }
 
         // ===== 任务意图闸门（2026-09-23）：执行前的最后一道硬拦截 =====
         // 用户这一轮只是问问题 / 要方案 / 让调查，而模型却准备改动环境 ⇒ 拦下、**不执行**。
