@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-11T19:23:33Z",
+  "generatedAt": "2026-12-11T11:58:07Z",
   "app": "douya-claw",
-  "note": "sha256 为补丁文件内容哈希；verify-installed.mjs 用它比对生效环境，任何不一致都说明发生漂移。appVersion 用于发现「软件被自动更新过」——升级会整体替换 app.asar，补丁必然丢失。",
+  "note": "sha256 为补丁文件内容哈希；verify-installed.mjs 用它比对生效环境，任何不一致都说明发生漂移。appVersion 用于发现「软件被自动更新过」——升级会整体替换 app.asar，补丁必然丢失。baseline 为 null 表示本机拿不到厂商原版字节，diffs/ 里对应的是增量 diff（上一版 → 当前版），不是「原版 → 当前版」。",
   "entries": [
     {
       "id": "backend",
@@ -11,8 +11,8 @@
         "kind": "asar",
         "inner": "src/main/backend.js"
       },
-      "sha256": "98786e378b5fbbea9b8192ac43b5af3e816e5264d44bf63fc8378961deac847c",
-      "bytes": 1135869,
+      "sha256": "8da5b0278fda3a5eafa6e10b5067ca18333518731212255d547f353189f362bf",
+      "bytes": 1139306,
       "baseline": {
         "sha256": "ac8ca6d73898858ae5dbe9ef51931da8206d4a1f2b14aff9a6cd7076e6a4eeed",
         "bytes": 1058031
@@ -102,6 +102,48 @@
         "bytes": 101423
       },
       "added": false
+    },
+    {
+      "id": "workflowRunner",
+      "patch": "patches/workflowRunner.js",
+      "target": {
+        "kind": "asar",
+        "inner": "src/main/workflowRunner.js"
+      },
+      "sha256": "80fa13a3e58cdfa7e48e1b493e033c18d957f818fca62bb84f8c0c20d4bca666",
+      "bytes": 117476,
+      "baseline": null,
+      "baselineNote": "本机没有原厂 0.21.67 的 app.asar（安装器是 NSIS，机器上无 7z 可解），无法给出「厂商原版」基线字节 ⇒ 该字段留空，对应改动只在 diffs/ 里以增量 diff 记录。",
+      "added": false,
+      "note": "M30：ctxBase 白名单补 goalText（漏了它 ⇒ c.goalText 恒 undefined ⇒ 判据失明）"
+    },
+    {
+      "id": "runtimeEvidence",
+      "patch": "patches/runtimeEvidence.js",
+      "target": {
+        "kind": "asar",
+        "inner": "src/main/runtimeEvidence.js"
+      },
+      "sha256": "118f1e9ddb5b88d85e50ed77a1ff28ae7fda58c02bf95fb985b7e94fc21c5f92",
+      "bytes": 54270,
+      "baseline": null,
+      "baselineNote": "本机没有原厂 0.21.67 的 app.asar（安装器是 NSIS，机器上无 7z 可解），无法给出「厂商原版」基线字节 ⇒ 该字段留空，对应改动只在 diffs/ 里以增量 diff 记录。",
+      "added": false,
+      "note": "M35：验收账本 invalidate 从「删除」改「墓碑」，evaluate 排除墓碑并报 unverified"
+    },
+    {
+      "id": "general-v1",
+      "patch": "patches/general-v1.js",
+      "target": {
+        "kind": "asar",
+        "inner": "src/main/workflows/general-v1.js"
+      },
+      "sha256": "353399cebfa76365b4803f0fd3b4758f7e8a4be1a1c9c3a3e0093516821316e0",
+      "bytes": 75518,
+      "baseline": null,
+      "baselineNote": "本机没有原厂 0.21.67 的 app.asar（安装器是 NSIS，机器上无 7z 可解），无法给出「厂商原版」基线字节 ⇒ 该字段留空，对应改动只在 diffs/ 里以增量 diff 记录。",
+      "added": false,
+      "note": "M28→M40：通用验收九条判据（数值一致性/技术栈/交付物/运行账等），M40 修数值读数标签"
     }
   ],
   "appVersion": "0.21.67"

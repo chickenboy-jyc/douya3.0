@@ -1,0 +1,56 @@
+# 增量 diff：本机前一版（M39, sha256 225d1606…, 74119 B）→ 当前生效版（M40, 353399ce…, 75518 B）。
+# M40：数值判据形态 E 的标签只认变更词（改前/改后/旧值/旧读数/旧高度/原值 等），
+#      并要求两条读数有序、相邻（≤5 行）、互不相等 —— 否则丢弃。
+# 复核方法：把 M39 版另存为 full/src/main/workflows/general-v1.js，`git apply -p1 --check diffs/general-v1-m40-numeric-label.diff`。
+
+diff --git a/full/src/main/workflows/general-v1.js b/full/src/main/workflows/general-v1.js
+index bae6525..c8b418e 100644
+--- a/full/src/main/workflows/general-v1.js
++++ b/full/src/main/workflows/general-v1.js
+@@ -151,18 +151,36 @@ function numericClaims(text) {
+   {
+     const METRIC_RE = /跳高|跳跃高度|高度|最高点|height/i;
+     const lines = t.split(/\r?\n/);
+-    const pick = (tagRe) => {
+-      for (const ln of lines) {
+-        if (!tagRe.test(ln) || !METRIC_RE.test(ln)) continue;
+-        const nums = ln.match(/\d+(?:\.\d+)?/g);
+-        if (!nums || !nums.length) continue;
+-        return Number(nums[nums.length - 1]);
++    /**
++     * ★★【M40 · 2026-12-11】标签只认**变更词**，不许用「之前/之后」。
++     *   现场：run12 的 contentAcc（不是"最终回复"，是**整轮累积正文**）里有一行
++     *     「…窗口标题读到 Cat Jump 3D，**之后**已关闭」
++     *   「之后」是时间副词，被旧词表 `/改后|修改后|之后/` 当成"改后读数"，
++     *   取行末数字后与另一行「跳跃高度…4.4434」拼成 4.4434 → 4.4434 ⇒ 算出 +0.00%
++     *   ⇒ **交付完全正确却判 fail**（JUMP_HEIGHT_READINGS.txt 里明明写着 3.7029 → 4.4434）。
++     *   同时旧词表认不出那份文件的「旧高度 / 新高度」写法 —— 两头都错。
++     */
++    const idxOf = (tagRe) => {
++      for (let i = 0; i < lines.length; i++) {
++        if (!tagRe.test(lines[i]) || !METRIC_RE.test(lines[i])) continue;
++        return i;
+       }
+-      return null;
++      return -1;
++    };
++    const lastNum = (ln) => {
++      const nums = ln.match(/\d+(?:\.\d+)?/g);
++      return (nums && nums.length) ? Number(nums[nums.length - 1]) : null;
+     };
+-    const before = pick(/改前|修改前|之前/);
+-    const after = pick(/改后|修改后|之后/);
+-    if (before > 0 && isFinite(after) && after > 0) {
++    const iB = idxOf(/改前|修改前|改动前|改之前|旧值|旧读数|旧高度|原值/);
++    const iA = idxOf(/改后|修改后|改动后|改之后|新值|新读数|新高度/);
++    const before = iB >= 0 ? lastNum(lines[iB]) : null;
++    const after = iA >= 0 ? lastNum(lines[iA]) : null;
++    /**
++     * ★ M40：一对读数必然是**同一张表里相邻两行**（改前在上面、改后在下面）。
++     *   间距 > 5 行 ⇒ 不是一对；after 在 before 上面 ⇒ 顺序不对。
++     *   两个数**相等** ⇒ 不是"改前/改后"，多半是同一行被两个标签各扫到一次（run12 就是这么来的）。
++     */
++    if (before > 0 && isFinite(after) && after > 0 && after !== before && iA > iB && (iA - iB) <= 5) {
+       out.push({
+         before, after,
+         // 没有口头声称时，claim 就用它自己两个读数算出来的值 ——

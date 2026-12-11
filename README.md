@@ -31,6 +31,18 @@
 | `src/main/backend.js` · `/api/llm/test` | ① 预算 `max_tokens: 8 → 800` ② 显式 `reasoning_effort: 'none'` ③ 网关不认该参数时（400）自动去掉重试 ④ 连通但正文为空 ⇒ 返回 `ok:false` + 人话（"不是你填错 Key"）⑤ 异常按错误码翻人话（ENOTFOUND / ECONNREFUSED / 超时 / 证书），每条带"你现在该做什么" | 同一请求连打 8 次：**6/8 次 content 空、reasoning=8、finish=length**；前端原样显示「✓ 模型连接成功（35ms）· 返回「」」 |
 | `resources/skills/file-write/run.js` | ① `.csv/.tsv` 写入时加 UTF-8 BOM（overwrite 且内容无 BOM 时）② 越界判定 `startsWith` → `path.relative` | 真机产物 75 字节无 BOM，按 GBK 解码为 `浜嬮」,鏃堕暱(灏忔椂)`；旧越界逻辑对 `../wtest2/evil.txt` 判定 **true 放行**（对照实验） |
 
+### 第三轮（12-11 夜）· 判据不许把做对的判死 + 交付包收敛 + 补齐漏管文件
+
+| 文件 | 改动 | 证据 |
+|---|---|---|
+| `src/main/workflows/general-v1.js` | 数值判据（`general_goal_numeric_consistent`）形态 E：标签只认变更词，两条读数必须有序、相邻（≤5 行）、互不相等，否则丢弃；新增认「旧高度/新高度」写法 | run12 终态假 fail「实测 +0.00%（4.4434 → 4.4434）」，而交付的读数文件写着 3.7029 → 4.4434；run13 最终回复同一行被旧代码取成 `20 → 20`（离线 `fixture/num_d.js` 逐条复现） |
+| `src/main/backend.js` · 桌面包复制 | 过程脚本从「按名字表排除」改成「按扩展名机制排除」（`.py/.sh/.bat/.cmd/.ps1`），交付 exe 在 `dist/` 时整棵跳过 `build/` 与 `dist/src`；垃圾名再补两条（`_out.txt`、`pck/rsrc/dbg/dump*.txt`） | run9 包 `count:15` 混进 `patch_jump.py`；run11 冒出 `pck2.txt` 类命令重定向垃圾；run12 `count:9` 与离线预测逐项相同 |
+| `src/main/workflowRunner.js`（新入基准） | `ctxBase` 白名单补 `goalText`（漏了它 ⇒ `c.goalText` 恒 undefined ⇒ 判据失明） | 包内第 714 行注释 + 第 721 行实现 |
+| `src/main/runtimeEvidence.js`（新入基准） | 验收账本 `invalidate` 从「删除」改「墓碑」，`evaluate` 排除墓碑并报 unverified | 包内 `invalidatedReason` 三处；run8 三态回放 A pass / B unverified / C 墓碑 unverified |
+
+受管文件从 7 个变 10 个。三个新入基准的条目 `baseline` 为 `null`（本机取不到厂商原版 asar），
+它们对应的 `diffs/` 是**增量 diff**（上一版 → 当前版），可 `git apply` 复核，但不是「原版 → 当前版」。
+
 完整 diff 在 `diffs/`，可直接 `git apply --check` 审视，不用信我的文字。
 
 ## 怎么用
@@ -44,7 +56,7 @@ node verify-installed.mjs
 # 2. 不一致就对齐（自动备份 + 逐文件比哈希 + 失败回滚）
 node apply-patch.mjs
 
-# 3. 再核验一次，应 5/5 OK
+# 3. 再核验一次，应 10/10 OK
 node verify-installed.mjs
 
 # 回滚
@@ -56,9 +68,10 @@ node rollback.mjs <备份文件>
 
 ```
 文件                状态     期望             实际             位置
-backend            OK       e5f884a34d54e2f6 e5f884a34d54e2f6 app.asar:src/main/backend.js
+backend            OK       8da5b0278fda3a5e 8da5b0278fda3a5e app.asar:src/main/backend.js
+general-v1         OK       353399cebfa76365 353399cebfa76365 app.asar:src/main/workflows/general-v1.js
 skill-file-write   OK       fe6caae16af53c87 fe6caae16af53c87 .../resources/skills/file-write/run.js
-结论：5 个文件全部一致，本机 = GitHub 基准，无漂移。
+结论：10 个文件全部一致，本机 = GitHub 基准，无漂移。
 ```
 
 退出码 `0` = 一致，`1` = 漂移，`2` = 找不到安装目录。

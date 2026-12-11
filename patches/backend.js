@@ -2427,6 +2427,13 @@ const PKG_JUNK_NAME_RE = new RegExp([
   '^export\\.log$',
   // M35：diff_r12.txt 这类"前后对比"临时文本（实测被带走一份）
   '^diff_[a-z0-9_]*\\.txt$',
+  // ★★【M39】命令输出重定向落盘的临时文本。M38 用「扩展名 + 用户没要脚本」把 .py/.ps1 一类
+  //   动手脚本全清了，但 .txt 是**说明文档的正当扩展名**，不能一刀切 ⇒ 只兜两类明确形态：
+  //   ① `_out.txt` 结尾（`cmd > xxx_out.txt` 的直接产物：pck_r16_out.txt / rsrc2_out.txt / rsrc_out.txt）；
+  //   ② 短前缀 + 序号（pck2.txt / pck3.txt / rsrc2.txt / rsrc3.txt —— 人不会把正式文档叫这个名字）。
+  //   ⚠️ 交付说明类不许误伤：JUMP_HEIGHT_READINGS.txt / stack_evidence.txt / 交付清单.txt。
+  '_out\\.txt$',
+  '^(?:pck|rsrc|dbg|dump)\\d+[a-z0-9_]*\\.txt$',
   // M35：导出日志不止 export.log 一种写法 —— 实测 export2.log、export_r14.log、export_jump20.log
   //   全都漏在包外（旧规则只认精确 export.log）。
   '^export[._-]?[a-z0-9]*\\.log$',
@@ -2533,29 +2540,60 @@ function _pkgPickBestProjectDir(candidateDirs) {
 //    留着是为了将来做「工程健康度」这类**只给人看、不参与交付决策**的用途；
 //    ★ 别把它接回 `_pkgPickBestProjectDir` —— 那就是这一轮 4 次错交付的成因。
 // 递归复制整个工程目录到目标：跳过缓存/依赖/备份/测试垃圾。
-function _pkgCopyTree(src, dst) {
+// 纯执行脚本扩展名：这些文件在生产里**几乎只能是动手脚手架**（探测脚本 / 导出脚本 / 验收脚本）。
+// ★★【M38】为什么按扩展名而不是继续往 PKG_JUNK_NAME_RE 里加名字：
+//   文件名是模型随手起的 —— M28 补 verify_/runcheck，M35 补 accept_/stack_evidence_/write_readings_，
+//   M36 补 export*.log，run10 又冒出 pck_parse.py 和 stack_and_runtime_verify*.py。
+//   每跑一次任务新增两个命名，名字表永远追不上。而「用户要不要脚本」是能判的事实：
+//   原话里没提 脚本/代码/python/bat，那 .py/.ps1/.sh 就全是过程件，不是交付物。
+//   ⚠️ 反过来必须保住：用户明说要脚本时（"写个 python 脚本统计字数"）一个字都不能省。
+const PKG_SCRIPT_EXT = new Set(['.py', '.pyw', '.sh', '.bash', '.bat', '.cmd', '.ps1']);
+const PKG_WANT_SCRIPT_RE = /(脚本|源码|代码|批处理|命令行|\bpython\b|\bpy\b|\bbat\b|\bsh\b|shell)/i;
+
+// 递归复制整个工程目录到目标：跳过缓存/依赖/备份/测试垃圾，以及（M38）过程脚本与 dist 源码残留。
+// opts：{ wantScript, inDist, rootDistHasExe } —— 由调用点算一次往下传，递归里不再重复判定。
+function _pkgCopyTree(src, dst, opts) {
   let n = 0;
+  const o = opts || {};
+  const wantScript = o.wantScript === true;
+  const inDist = o.inDist === true;
   fs.mkdirSync(dst, { recursive: true });
   // ★★【M37】build/ 是 Godot 导出中间产物（实测旧 game.exe 109MB 被整棵带走）；
   //   但老工程的交付 exe 也可能就产在 build/。判据：工程根 dist/ 已有 exe ⇒ build/ 纯冗余，跳过；
   //   dist/ 没有 exe ⇒ 保留 build/（不能误伤"exe 就在 build/"的工程）。
-  let _distHasExe = false;
-  try {
-    const _dist = path.join(src, 'dist');
-    _distHasExe = fs.readdirSync(_dist, { withFileTypes: true })
-      .some((de) => de.isFile() && /\.exe$/i.test(de.name));
-  } catch (_) {}
+  // ★★【M38】这个判定必须**只算工程根一次**并往下传：递归进 子目录 后 path.join(src,'dist')
+  //   就成了 子目录/dist，判定值会变成 false，dist 里的源码残留就又漏回来了。
+  let rootDistHasExe = o.rootDistHasExe;
+  if (rootDistHasExe === undefined) {
+    rootDistHasExe = false;
+    try {
+      rootDistHasExe = fs.readdirSync(path.join(src, 'dist'), { withFileTypes: true })
+        .some((de) => de.isFile() && /\.exe$/i.test(de.name));
+    } catch (_) {}
+  }
   for (const e of fs.readdirSync(src, { withFileTypes: true })) {
     if (PKG_SKIP_DIRS.has(e.name) || PKG_SKIP_DIR_RE.test(e.name)) continue;
-    // M37：只在 dist/ 已有 exe 时跳 build/，老工程 exe 在 build/ 的不动。
-    if (_distHasExe && e.isDirectory() && e.name.toLowerCase() === 'build') continue;
+    const nm = String(e.name).toLowerCase();
+    // M37：dist/ 已有 exe 时跳 build/，老工程 exe 在 build/ 的不动。
+    if (e.isDirectory() && rootDistHasExe && nm === 'build') continue;
+    // M38：dist/ 已有 exe ⇒ dist 下的 src/source 是导出残留的源码副本（实测 45KB main.gd 等），不是交付物。
+    if (e.isDirectory() && inDist && rootDistHasExe && (nm === 'src' || nm === 'source')) continue;
     const sp = path.join(src, e.name), dp = path.join(dst, e.name);
     try {
-      if (e.isDirectory()) n += _pkgCopyTree(sp, dp);
-      else if (e.isFile()) {
-        if (PKG_SKIP_EXT.has(path.extname(e.name).toLowerCase())) continue;
+      if (e.isDirectory()) {
+        n += _pkgCopyTree(sp, dp, {
+          rootDistHasExe, wantScript,
+          inDist: inDist || (nm === 'dist'),
+        });
+      } else if (e.isFile()) {
+        const ext = path.extname(e.name).toLowerCase();
+        if (PKG_SKIP_EXT.has(ext)) continue;
         // 过程垃圾不带走（见 PKG_JUNK_NAME_RE 头注）；判据与"成果卡不收日志"同源思路。
         if (PKG_JUNK_NAME_RE.test(e.name)) continue;
+        // M38：纯执行脚本，用户没要就不带（实测 pck_parse.py / stack_and_runtime_verify*.py 就是这么进去的）。
+        if (!wantScript && PKG_SCRIPT_EXT.has(ext)) continue;
+        // M38：dist/ 里的源码残留（导出完成后 .gd/.tscn/.godot 没人会去点）。
+        if (inDist && rootDistHasExe && /\.(gd|tscn|godot|cfg|import)$/i.test(e.name)) continue;
         fs.copyFileSync(sp, dp); n++;
       }
     } catch (_) { /* 单文件失败不影响整体 */ }
@@ -2621,7 +2659,9 @@ function mirrorDeliverablesToDesktop(items, goal) {
           const dir = _pkgFindExistingDirByProject(desk, best) || path.join(desk, desktopProjectName(goal, best));
           _pkgClearIfOurs(dir);                       // 只清我们自己上次的副本
           fs.mkdirSync(dir, { recursive: true });
-          const count = _pkgCopyTree(srcDir, dir);
+          // M38：要不要脚本由**用户原话**决定（不是由"包里有没有 .py"决定）。
+          //   没提脚本/代码/python/bat ⇒ 过程件一律不进交付副本。
+          const count = _pkgCopyTree(srcDir, dir, { wantScript: PKG_WANT_SCRIPT_RE.test(String(goal || '')) });
           fs.writeFileSync(path.join(dir, '.douya-package'),
             JSON.stringify({ project: best, at: Date.now() }), 'utf8');
           if (!count) return null;
