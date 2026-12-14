@@ -1,0 +1,13 @@
+{
+  "id": "syn43-attribution-missing",
+  "synthetic": true,
+  "artifacts": [
+    "out.xlsx"
+  ],
+  "expectsArtifact": true,
+  "ctx": {},
+  "expect": {
+    "general_artifact_attributed": "unverified"
+  },
+  "note": "真实链路里 attribution 来自 discoverArtifactsForConcludeCore，它可能抛异常或返回空。判据第三档是 unverified（\"无法确认归属\"），不是 pass 也不是 fail。旧语料 syn24/25 都手写了 attribution，从没测过\"这段事实压根没拿到\"这一档。"
+}

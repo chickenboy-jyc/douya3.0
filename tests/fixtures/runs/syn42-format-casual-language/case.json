@@ -1,0 +1,12 @@
+{
+  "id": "syn42-format-casual-language",
+  "synthetic": true,
+  "artifacts": [
+    "名单.docx"
+  ],
+  "expectsArtifact": true,
+  "expect": {
+    "general_format_matches": "pass"
+  },
+  "note": "★ 表征测试（锁设计取舍，不是锁正确性）。用户说「Excel 表格」，declaredFormatOf 刻意不认类别词（猜格式=把用户没说的话写进标准）⇒ 返回 \"\"，格式判据给 notApplicable 侧的 pass。结果：用户要 Excel、交的是 docx，也判过。这是「宁漏判不误判」的取舍，不是 bug —— 但它在口语场景下让格式判据大面积不生效，而 25 份旧语料里一条都没写过这种说法（那些 goalText 是照着正则倒推的）。将来若 declaredFormatOf 开始认类别词，这里会变红，逼着回来改这条与 known-gaps 第 12 条。"
+}

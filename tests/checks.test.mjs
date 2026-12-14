@@ -62,6 +62,21 @@ const LINE = '─'.repeat(88);
 let failed = 0;
 let asserted = 0;
 
+/**
+ * 从用户原话走**真实抽取函数**得到 declaredFormat（见 ctx 里那段注释）。
+ * 不在测试里另写一套正则：两套规则必然漂移，而漂移后测试会替错的那一套背书。
+ */
+const HANDWRITTEN_FMT = [];
+function derivedDeclaredFormat(id, goalText, ex) {
+  const derived = (typeof gv.declaredFormat === 'function')
+    ? String(gv.declaredFormat(goalText) || '')
+    : '';
+  if (ex && ex.declaredFormat != null && String(ex.declaredFormat) !== derived) {
+    HANDWRITTEN_FMT.push(`${id}: 手写 ${JSON.stringify(String(ex.declaredFormat))} / 实抽 ${JSON.stringify(derived)}`);
+  }
+  return derived;
+}
+
 function runCase(dir) {
   const id = path.basename(dir);
   const spec = JSON.parse(fs.readFileSync(path.join(dir, 'case.json'), 'utf8'));
@@ -137,7 +152,22 @@ function runCase(dir) {
     runtime: ex.runtime && typeof ex.runtime === 'object' ? ex.runtime : null,
     evidence: ex.evidence && typeof ex.evidence === 'object' ? ex.evidence : null,
     toolFailures: ex.toolFailures && typeof ex.toolFailures === 'object' ? ex.toolFailures : null,
-    declaredFormat: ex.declaredFormat == null ? '' : String(ex.declaredFormat),
+    /**
+     * ★ 2026-12-14：`declaredFormat` **不许在 case.json 里手写**，一律走真实抽取函数。
+     *
+     *   原因（用户一句「造料 这是假的吗」逼出来的自查）：
+     *   真实链路是 `declaredFormatOf(intentText)`（general-v1 里 260 行，含 kd1 真机事故的教训）
+     *   → 判据。原来语料直接写 `"declaredFormat": "xlsx"`，等于把这一步的**输出**抄给判据，
+     *   把那 260 行整个跳过 —— 语料验的是"判据×事实→结论"，不是"用户原话→事实→结论"。
+     *   这类语料是**实现的镜像**：它只能覆盖实现已经想到的写法，覆盖不到实现没想到的输入。
+     *   实测反例：用户说「整理成一张 Excel 表格」，抽取函数返回 ''（刻意的，不认类别词），
+     *   于是格式判据给 pass —— 用户要 Excel 交了 docx 也过。我的 25 份语料里，
+     *   没有一份写的是这种真实口语，因为那些 goalText 是我看着正则倒推出来的。
+     *
+     *   所以这里强制从 goalText 抽。手写了不一致的值 ⇒ 打警告并以抽取结果为准
+     *   （不是静默忽略：静默忽略会让人以为语料还生效）。
+     */
+    declaredFormat: derivedDeclaredFormat(id, goal, ex),
     expectsRuntime: ex.expectsRuntime === true,
   };
   const ev = wr.evaluateStandalone(gv, ctx);
@@ -246,5 +276,15 @@ if (asserted < MIN_ASSERTS) {
 if (failed) {
   console.error('判据与语料不一致 —— 要么判据回归了，要么 case.json 的期望写错了。先去读 why，别改期望。');
   process.exit(1);
+}
+/**
+ * ★ 绕过真实抽取层的用例要点名报出来。
+ *   手写了 `declaredFormat` 又与 goalText 实抽结果不一致 ⇒ 那条语料验的不是真实链路。
+ *   现在脚手架会以实抽结果为准，但"曾经想过手写"这件事本身要留痕：
+ *   它说明造语料时脑子里是判据实现，不是用户原话。
+ */
+if (HANDWRITTEN_FMT.length) {
+  console.log(`\\n注意：${HANDWRITTEN_FMT.length} 条用例的 declaredFormat 手写值与实抽不一致（已按实抽执行）：`);
+  for (const x of HANDWRITTEN_FMT) console.log('  ' + x);
 }
 console.log('全部通过');
