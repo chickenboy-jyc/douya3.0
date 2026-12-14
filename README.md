@@ -7,7 +7,7 @@
 
 ![工作台](docs/images/workbench.png)
 
-豆芽是一个 Windows 桌面 Agent（Electron + React + Node，主进程 100 个模块 / 73,286 行）。
+豆芽是一个 Windows 桌面 Agent（Electron + React + Node，主进程 100 个模块 / 73,283 行）。
 它不是聊天框套壳：能读写文件、跑命令、生成 Excel / PPT / PDF、改 Godot 工程并导出 exe、
 操作浏览器、连数据库、定时跑任务。做完之后，它要过一道**验收判据**才允许说"完成了"。
 
@@ -120,7 +120,7 @@ flowchart TB
   end
   subgraph MAIN["主进程（src/main/）"]
     MW["main.js<br/>窗口 / app:// 协议 / 托盘"]
-    BE["backend.js<br/>LLM 代理 + 路由<br/>16,502 行"]
+    BE["backend.js<br/>LLM 代理 + 路由<br/>16,501 行"]
     AG["agent 引擎<br/>任务循环"]
     SK["skills.js<br/>54 个技能"]
     WF["workflowRunner<br/>判据评估器"]
@@ -155,7 +155,7 @@ flowchart TB
 ## 仓库结构
 
 ```
-src/                    主进程源码（100 个 .js / 73,286 行）
+src/                    主进程源码（100 个 .js / 73,283 行）
   main/main.js            窗口、app:// 协议、托盘、桌宠
   main/backend.js         LLM 代理、HTTP 路由、连接器、技能加载
   main/workflows/         验收判据（general-v1.js 十条）
@@ -163,7 +163,7 @@ src/                    主进程源码（100 个 .js / 73,286 行）
   main/taskTrace.js       链路记录与回放
   main/license/           授权模块（接口空实现，见下）
 dist/                   前端预编译产物（见下）
-skills/                 54 个技能（23,450 行）：excel、docx、ppt、pdf、godot、deploy、ocr…
+skills/                 54 个技能（23,429 行）：excel、docx、ppt、pdf、godot、deploy、ocr…
 tests/                  判据回归 + 6 个真机用例（含 case.json 期望判决）
 gates/                  额外门禁（SSE 错误契约：验证上游出错时界面到底显示什么）
 tools/                  脱敏门禁、语法门禁、语料生成
