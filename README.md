@@ -5,7 +5,7 @@
 
 ![工作台](docs/images/workbench.png)
 
-豆芽是一个 Windows 桌面 Agent（Electron + React + Node，主进程 100 个模块 / 73 286 行）。
+豆芽是一个 Windows 桌面 Agent（Electron + React + Node，主进程 100 个模块 / 73,286 行）。
 它不是聊天框套壳：能读写文件、跑命令、生成 Excel / PPT / PDF、改 Godot 工程并导出 exe、
 操作浏览器、连数据库、定时跑任务。做完之后，它要过一道**验收判据**才允许说"完成了"。
 
@@ -27,8 +27,10 @@ npm run start:demo   # 演示模式启动，不连任何服务端
 
 ### Windows 安装包
 
-<https://panyiqi.com/downloads/> — 发行版安装包（约 180 MB，自带 Python 运行时与全部技能）。
-安装包走正式登录链路，需要一个豆芽账号；源码跑（上面的方式）内置演示登录，不需要。
+发布页：<https://panyiqi.com/> 的下载区（约 220 MB，自带 Python 运行时与全部技能）。
+
+安装包走正式登录链路，需要一个豆芽账号；上面源码跑的方式内置演示登录，不需要账号。
+如果你想最快看到界面，走源码那条，不用等下载。
 
 <table>
 <tr>
@@ -65,7 +67,7 @@ npm run start:demo   # 演示模式启动，不连任何服务端
 模型很容易说"我已经完成了"。豆芽的做法是：任务收尾时跑一组**验收判据**，
 每条判据给三态结论 —— `pass` / `fail` / `unverified`（证据不足），并附为什么 + 出处。
 
-十条判据（`src/main/workflows/general-v1.js`，1 584 行）：
+十条判据（`src/main/workflows/general-v1.js`，1,584 行）：
 
 | 判据 | 它在防什么 |
 |---|---|
@@ -105,19 +107,19 @@ npm test        # 6 个用例，6 条断言
 ```mermaid
 flowchart TB
   subgraph UI["渲染层（React，dist/ 预编译）"]
-    W[工作台] --- P[桌宠窗口]
+    W["工作台"] --- P["桌宠窗口"]
   end
   subgraph MAIN["主进程（src/main/）"]
-    MW[main.js<br/>窗口 / app:// 协议 / 托盘]
-    BE[backend.js<br/>LLM 代理 + 路由<br/>16 502 行]
-    AG[agent 引擎<br/>任务循环]
-    SK[skills.js<br/>54 个技能]
-    WF[workflowRunner<br/>判据评估器]
+    MW["main.js<br/>窗口 / app:// 协议 / 托盘"]
+    BE["backend.js<br/>LLM 代理 + 路由<br/>16,502 行"]
+    AG["agent 引擎<br/>任务循环"]
+    SK["skills.js<br/>54 个技能"]
+    WF["workflowRunner<br/>判据评估器"]
   end
   subgraph EVID["证据层"]
-    RE[runtimeEvidence<br/>证据账本 + 墓碑化]
-    TT[taskTrace<br/>链路落盘 / 回放]
-    CK[general-v1.js<br/>十条判据]
+    RE["runtimeEvidence<br/>证据账本 + 墓碑化"]
+    TT["taskTrace<br/>链路落盘 / 回放"]
+    CK["general-v1.js<br/>十条判据"]
   end
   UI -->|HTTP 127.0.0.1:10119| BE
   BE --> AG
@@ -144,7 +146,7 @@ flowchart TB
 ## 仓库结构
 
 ```
-src/                    主进程源码（100 个 .js / 73 286 行）
+src/                    主进程源码（100 个 .js / 73,286 行）
   main/main.js            窗口、app:// 协议、托盘、桌宠
   main/backend.js         LLM 代理、HTTP 路由、连接器、技能加载
   main/workflows/         验收判据（general-v1.js 十条）
@@ -152,7 +154,7 @@ src/                    主进程源码（100 个 .js / 73 286 行）
   main/taskTrace.js       链路记录与回放
   main/license/           授权模块（接口空实现，见下）
 dist/                   前端预编译产物（见下）
-skills/                 54 个技能（23 450 行）：excel、docx、ppt、pdf、godot、deploy、ocr…
+skills/                 54 个技能（23,450 行）：excel、docx、ppt、pdf、godot、deploy、ocr…
 tests/                  判据回归 + 6 个真机用例（含 case.json 期望判决）
 gates/                  额外门禁（SSE 错误契约：验证上游出错时界面到底显示什么）
 tools/                  脱敏门禁、语法门禁、语料生成
