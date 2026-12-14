@@ -166,7 +166,7 @@ run13 更离谱：把 `20%` 这个**要求**取成 `20 → 20` 的读数。
 
 ---
 
-## 10. 聚合结论：三个终态有守门员了，但"缺阶段 ⇒ PARTIAL"仍只在纯函数层验过
+## 10. 聚合结论有守门员了；"缺阶段怎么算出来的"也已补上，但再往上一环仍空
 
 **曾经的实测状态（2026-12-14）**：`syn41-all-green` 让十条判据全部 pass 或不适用，
 断言 `verdict === 'COMPLETE'`。这是 `verdict` 第一次被断言——在此之前 24 条断言全在测单条判据，
@@ -205,16 +205,28 @@ run13 更离谱：把 `20%` 这个**要求**取成 `20 → 20` 的读数。
 
 **还没解决（这才是本条仍留在清单里的原因）**：
 
-1. **`missingStages` 分支只在纯函数层验过**。`evaluateStandalone` 恒返回 `missingStages: []`
-   （通用任务没有阶段机），而 PPT 工作流的 `evaluate()` 要一份带阶段的假 run 才能走到。
-   所以"缺阶段 ⇒ PARTIAL"在真实链路上**零覆盖**——纯函数证明"给它缺阶段它会压结论"，
-   证明不了"真实链路会把缺阶段传进去"。
+1. ~~**`missingStages` 分支只在纯函数层验过**~~ **（2026-12-14 第二轮已补）**。
+   补之前的实测：把 `missingStagesOf` 的 filter 改成恒返回 `false`（阶段永远算完整），
+   `npm test` / `tests/verdict.test.mjs` / `gate:coverage --strict` / `gate:mutation`
+   **四道全部 exit=0**。也就是说"9 个必需阶段少走一个"可以静默判成 COMPLETE——
+   与聚合那次同一个病，只是从结论层挪到了事实层。
+   顺着这条线再问一层，**账本写入更危险**：把 `waiveStage` 改成同时写 `completedStages`
+   （豁免 = 做完了），`npm test` / 阶段测试 / `gate:mutation` 三道全绿——
+   这个方向连"永远完不成"这种可见征兆都没有，报告上只会显示"全部完成"。
+   现在：`tests/stage-machine.test.mjs` 33 条断言覆盖三层（D 账本写入 / A 缺阶段计算 /
+   B·C 结论与呈现，明细见 README 那一节），`gate:mutation` 增加第三类 7 种变异，
+   源码级变异分别红 10 / 4 / 12 / 1 / 5 / 1 / 2 条。
+   为了让变异能注入，`evaluate` 里改成走 `module.exports.missingStagesOf(...)`
+   （与 `aggregateVerdict` 同样的刻意间接层），零行为变化：29 个用例全量结论逐字节一致。
 2. **`verdictReason` 只断言了三种形态**（"全部 N 项不适用"、"没有任何一项被执行过"、
    BLOCKED 时保留说明）。因 fail / unverified / configError 落 PARTIAL 时 reason 恒为空串，
-   这一点没有断言——将来若有人给它编一句"未通过"的套话，测试不会红。
+   这一点现在由 `stage-machine` 里两条断言钉住了一半（缺阶段型 PARTIAL：reason 为空，
+   同时 `summarize` 必须点名缺了哪个阶段）——即"空是设计、原因不能丢"。
+   但"有人给 fail 型 PARTIAL 补一句套话"仍不会被任何断言拦住。
 3. 单条判据的**归类**（`results` → 五态数组的 `filter`）仍由语料层间接覆盖，
    没有"把一条 configError 误归成 fail"的专门断言。归类错了不影响 verdict（都压 PARTIAL），
    但会让报告把"没跑成"说成"做砸了"。
+4. **再往上一环仍空**：见第 15 条（控制器有没有按顺序调用 `markStage` / `waiveStage`）。
 
 ---
 
@@ -370,3 +382,48 @@ prompt 里现在写着：文件名用 `项目_内容_日期`、一个任务一�
 
 **代价**：现在没有实际危害（现存用例没有一条走到分歧点）。一旦新增 best-effort 判据，
 分歧会立刻显形——而**那两条表征断言会指名道姓地红**，逼人先定口径再改代码。这是有意留的。
+
+---
+
+## 15. 控制器那一层（`backend.js` 的 `step()` / `advance()`）没有任何测试触达
+
+**现状**：`tests/stage-machine.test.mjs` 守住了 `markStage` / `waiveStage` **怎么写账本**，
+`tests/verdict.test.mjs` 守住了**账本怎么变结论**。但"控制器按什么顺序、在什么条件下
+调用这两个函数"这一层仍然是零守门员。
+
+**证据**：`tests/` 目录里只有 `workspace-scan.test.mjs` require 了 `backend.js`，
+且只用它一个导出（`discoverArtifactsForConcludeCore`）；`step()` / `advance()` 的调用点
+（PPT 工作流收尾那两千行）在测试里一次都没被执行过。
+所以把某处 `step('build', ...)` 删掉、或者把 `hasStage` 守卫写成 `true`，
+`npm run verify` 会照样全绿。
+
+**为什么现在不补**：这一层不是纯函数——`evaluate` 收尾链路要真文件系统、真 zip、
+真状态落盘与租约。把它搬进测试意味着放弃"零依赖、几秒跑完"，
+那正是上一版我错误推断"要测聚合得搬整套 backend"的地方（其实聚合不必要，
+但**控制器这一层确实必要**）。可行的中间路线是先给 `recordIssue` / `closeIssue` /
+`advanceCursor` 这一组补纯函数测试（它们已导出），再看剩下的收尾链路是否值得一次集成测试。
+
+**代价**：目前的风险是"阶段机零件都对，装配错了"。零件层面的 bug 会被 D/A/B 三组抓住；
+装配层面的 bug（漏调、顺序错、守卫写反）只能靠真机跑 PPT 任务发现——
+真机上表现为"明明做完了却判 PARTIAL"或反过来，**后者更危险**。
+
+---
+
+## 16. `pptx-v1` 的 `stages` 与 `requiredStages` 恰好全等，"可选阶段不算缺"只有合成契约守着
+
+**现状**：`missingStagesOf` 只按 `requiredStages` 算缺（`stages` 里但不在 `requiredStages` 里的
+是可阶段，没做不算缺）。这条规则由 `tests/stage-machine.test.mjs` A 组一条断言守着。
+
+**但真实工作流分不出两者**：`pptx-v1.js` 里是 `requiredStages: STAGES.slice()`——两个字段
+指向同一份数组的全部元素；`general-v1` 干脆没有阶段机。于是"可选阶段"这个概念在真实链路上
+从未出现过，那条断言守的是一个**当前仅存在于合成契约里的语义**。
+
+**怎么发现的**：加完 A 组之后，把 `missingStagesOf` 改成"不看 `requiredStages`、把全部
+`stages` 当必需"（`DOUYA_MUTATE_STAGE=ignore-required`）——测试**全绿**，
+因为所有用例里两个字段都相同。补了一条 `stages: [a,b,c] / requiredStages: [a,b]` 的
+合成契约之后才红（1 条）。
+
+**代价与方向**：这不是 bug，是"规则比现状更宽"。两个选择——
+① 如果永远不需要可选阶段，删掉这个语义，让契约只有一层阶段（更简单，但要改 `pptx-v1` 与
+`missingStagesOf` 两侧）；② 如果将来某个工作流需要"可跳过阶段"，那时必须有真机语料一起进来，
+否则这条规则会一直是"只有合成契约相信它"。

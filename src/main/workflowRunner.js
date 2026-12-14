@@ -733,7 +733,22 @@ function evaluate(run, cfg, ctx) {
     return { pass: false, why: '没有 ' + delivFormat + ' 产物' };
   };
 
-  const missingStages = missingStagesOf(runNow, cf);
+  /**
+   * ★ 2026-12-14：走**导出对象上的** `missingStagesOf`，而不是闭包里直调。
+   *
+   * 理由与下方聚合那段（`const agg = module.exports.aggregateVerdict(...)`）完全同源：
+   * 闭包内直调会把函数绑死，测试只能靠"改源码 + 改回来"来验证它有没有接线，
+   * 而那种验证方式在 CI 里不可自动重复（改源码的脚本一旦匹配失败就静默跳过）。
+   *
+   * 实测（2026-12-14）：把这行调用的 `missingStagesOf` 改成恒返回 `[]`
+   * ——即「阶段永远算完整」——`npm run verify` 四道门禁**全部 exit=0**。
+   * 后果是 PPT 工作流的 9 个必需阶段只要少走一个，本该 PARTIAL 的结论会变成 COMPLETE，
+   * 也就是又一次"把没做完报成做完"（与聚合那次同一个病）。
+   *
+   * 这层间接不是为测试而测试：它让"阶段完成度 → 缺哪些阶段"这一个事实
+   * 有唯一实现、且可被注入核验（`tests/stage-machine.test.mjs` + `gate:mutation` 第三类）。
+   */
+  const missingStages = module.exports.missingStagesOf(runNow, cf);
   const priorResults = () => results.slice();
 
   const results = [];

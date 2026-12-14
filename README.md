@@ -132,9 +132,9 @@ PASS  syn45-blocked-external    期望 BLOCKED  → 实际 BLOCKED    （环境�
 ```
 
 ```bash
-npm test              # 29 个用例：判据 31 条断言 + 聚合 30 条断言 + 工作区扫描 3 条
+npm test              # 29 个用例：判据 31 + 聚合 30 + 阶段机 33 + 工作区扫描 3 条断言
 npm run gate:coverage # 逐条核对：缺哪条判据、哪个终态没人守，都指名道姓地红
-npm run gate:mutation # 把判据改坏 / 把聚合改坏，测试必须红
+npm run gate:mutation # 把判据 / 聚合 / 阶段账本改坏，测试必须红
 ```
 
 **为什么要三道，而不是一道。** 这三道回答的是三个不同的问题，缺一道就留一种假绿：
@@ -284,11 +284,11 @@ npm run verify    # 五道门禁串跑
 
 | 门禁 | 内容 | 当前 |
 |---|---|---|
-| `gate:sanitize` | 口令 / 内网 IP / 手机号 / sk- key 形态扫描（325 个文件，含 README 与 LICENSE） | 0 命中 |
-| `gate:syntax` | `node --check` 全量（160 个文件） | 0 失败 |
-| `test` | 判据回归 31/31 断言 + 工作区扫描 3/3 + 聚合结论 30/30 | 三个文件全绿 |
+| `gate:sanitize` | 口令 / 内网 IP / 手机号 / sk- key 形态扫描（326 个文件，含 README 与 LICENSE） | 0 命中 |
+| `gate:syntax` | `node --check` 全量（161 个文件） | 0 失败 |
+| `test` | 判据回归 31/31 + 工作区扫描 3/3 + 聚合结论 30/30 + 阶段机 33/33 | 四个文件全绿 |
 | `gate:coverage` | 逐条核对每条判据的正反两侧，以及三个终态各是否被人守 | 10/10 判据 + 3/3 终态 |
-| `gate:mutation` | 把每条判据的结论反转（10 种）、把聚合逐处改坏（8 种），测试必须变红 | 18/18 接线 |
+| `gate:mutation` | 把每条判据的结论反转（10 种）、把聚合逐处改坏（8 种）、把阶段账本改坏（7 种），测试必须变红 | 25/25 接线 |
 
 CI 跑的就是这五道（`.github/workflows/ci.yml`），零依赖安装，不需要 Electron 运行时。
 
@@ -381,9 +381,29 @@ $ DOUYA_MUTATE=general_stack_match node tests/checks.test.mjs
 说明"真实 10 条判据 + 真实 ctx"那一侧确实看不到聚合，两层缺一不可。
 聚合变异已纳入 `gate:mutation`（8/8），终态覆盖已纳入 `gate:coverage`（删掉 `syn45` 的断言实测 exit=1）。
 
-**仍然没解决的**（`docs/known-gaps.md` 第 10 条）：`missingStages` 分支只在纯函数层验过——
-`evaluateStandalone` 恒返回空阶段，PPT 工作流的 `evaluate()` 要一份带阶段的假 run 才能走到，
-所以"缺阶段 ⇒ PARTIAL"在真实链路上仍是零覆盖。
+**同一层还漏了两个：缺阶段怎么算出来、账本怎么写进去。** 聚合层能测"缺阶段 ⇒ PARTIAL"
+这条规则，但它测的是规则，不是事实——聚合测试自己把 `missingStages: ['s']` 塞进去。
+2026-12-14 实测两处源头：
+
+| 改坏成 | 后果 | 改之前 |
+|---|---|---|
+| `missingStagesOf` 恒返回 `[]`（阶段永远算完整） | 9 个必需阶段少走一个也判 COMPLETE | 四道门禁全部 exit=0 |
+| `waiveStage` 同时写 `completedStages`（豁免 = 做完了） | 把做不到洗成做完，报告上看不出任何异常 | `npm test` + 阶段测试 + 变异门禁全绿 |
+
+两处都是"把没做完报成做完"，只是从结论层挪到了事实层和账本层。
+
+现在 `tests/stage-machine.test.mjs` 用 33 条断言覆盖三层：
+**D 账本写入**（`markStage` 打勾即记、幂等、无证据抛错、跳步抛错；`waiveStage` 只写
+`waivedStages`、**绝不**写 `completedStages`、白名单外/无理由抛错；两组"真实账本 → 结论"端到端）、
+**A 缺阶段计算**（含中间缺口、豁免不算缺、可选阶段不算缺、`run` 为空 ⇒ 全缺）、
+**B/C 结论与呈现**（正控、唯一阻断源、`evaluate` 的报数与直接算的一致、`summarize` 点名缺哪个阶段）。
+`gate:mutation` 加了第三类变异（7 种，源码级变异分别红 10 / 4 / 12 / 1 / 5 / 1 / 2 条）。
+
+**仍然没解决的**（`docs/known-gaps.md` 第 10、15 条）：① 控制器**有没有按顺序调用**这些函数
+仍然零守门员——上面测的是 `markStage` / `waiveStage` 本身，`backend.js` 里 `step()` / `advance()`
+那一层没有任何测试触达（`tests/` 里只有 `workspace-scan` require 了 `backend.js`，
+且只用了它一个导出函数）；② `pptx-v1` 的 `stages` 与 `requiredStages` 恰好全等，
+所以"可选阶段没做不算缺"这条规则目前只有合成契约守着。
 
 ---
 

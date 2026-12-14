@@ -149,18 +149,83 @@ for (const kind of AGG_KINDS) {
 }
 
 console.log('─'.repeat(96));
-if (crashed.length || aggCrashed.length) {
-  console.error(`\n${crashed.length + aggCrashed.length} 个变异体跑崩了（这不算"抓到"，环境或变异体本身有问题）：`);
+/**
+ * 第三类：**阶段接线**（2026-12-14 补）。
+ *
+ * 为什么单独一类：判据和聚合都在"结论"这一侧，而"缺哪些阶段"是**事实**那一侧。
+ * 实测过：把 `missingStagesOf` 的 filter 改成恒返回 false（阶段永远算完整），
+ * 判据变异、聚合变异、覆盖门禁、全量测试**四道全部 exit=0**。
+ * 后果是 9 个必需阶段少走一个也会判 COMPLETE —— 同一个"把没做完报成完成"的病，
+ * 只是从结论层挪到了事实层。所以这里也得问一遍"改坏了有没有人发现"。
+ *
+ * 招式仍是"只改导出对象上的属性"（`missingStagesOf`），故不需要动源码；
+ * 之所以能生效，是因为 `evaluate()` 走的是 `module.exports.missingStagesOf(...)`
+ * 而非闭包直调（见 workflowRunner.js 里那段注释）。
+ */
+const STAGE_KINDS = [
+  // 缺阶段计算
+  'drop-missing',      // 恒返回 []（阶段永远算完整）
+  'count-waived',      // 不排除豁免（把"环境不允许"算成"没做完"）
+  'ignore-completed',  // completed 不算（做完了也报缺）
+  'ignore-required',   // 不看 requiredStages（把可选阶段也算成必需）
+  // 账本写入
+  'mark-not-record',   // 打勾但不记（markStage 不写 completedStages）
+  'mark-duplicate',    // 重复打勾重复追加（破坏幂等）
+  'waive-as-done',     // 豁免同时记成完成（把做不到洗成做完了）
+];
+console.log('');
+console.log(`阶段机变异：${STAGE_KINDS.length} 种改坏方式，每种都问一遍"有没有人发现"`);
+console.log('─'.repeat(96));
+
+const stageDead = [];
+const stageCrashed = [];
+for (const kind of STAGE_KINDS) {
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'tests/stage-machine.test.mjs')], {
+    cwd: ROOT,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: Object.assign({}, process.env, { DOUYA_MUTATE_STAGE: kind }),
+    encoding: 'utf8',
+    timeout: 120000,
+  });
+  const out = String(r.stdout || '');
+  const err = String(r.stderr || '');
+  if (r.error) {
+    stageCrashed.push({ id: kind, why: `子进程未能执行：${r.error.code || r.error.message}` });
+    console.log(`${pad(kind, 34)} ✗ 子进程没起来（${r.error.code || 'error'}）`);
+    continue;
+  }
+  const m = out.match(/阶段断言\s*(\d+)\s*条，失败\s*(\d+)\s*条/);
+  if (!m) {
+    stageCrashed.push({ id: kind, why: `没有断言汇总行（exit=${r.status}）${(err || out).slice(0, 120)}` });
+    console.log(`${pad(kind, 34)} ✗ 未产出断言汇总（跑崩了，不算抓到）`);
+    continue;
+  }
+  const failedCount = Number(m[2]);
+  if (failedCount > 0) {
+    console.log(`${pad(kind, 34)} · 接线正常（变异后 ${failedCount} 条断言变红）`);
+  } else {
+    stageDead.push(kind);
+    console.log(`${pad(kind, 34)} ★ 未接线（阶段算法改坏，测试仍然全绿）`);
+  }
+}
+
+console.log('─'.repeat(96));
+const crashedAll = crashed.length + aggCrashed.length + stageCrashed.length;
+if (crashedAll) {
+  console.error(`\n${crashedAll} 个变异体跑崩了（这不算"抓到"，环境或变异体本身有问题）：`);
   for (const x of crashed) console.error(`  [判据] ${x.id}: ${x.why}`);
   for (const x of aggCrashed) console.error(`  [聚合] ${x.id}: ${x.why}`);
+  for (const x of stageCrashed) console.error(`  [阶段] ${x.id}: ${x.why}`);
   process.exit(1);
 }
-if (dead.length || aggDead.length) {
-  console.error(`\n${dead.length + aggDead.length} 处改坏后没有任何断言变红：`);
+const deadAll = dead.length + aggDead.length + stageDead.length;
+if (deadAll) {
+  console.error(`\n${deadAll} 处改坏后没有任何断言变红：`);
   for (const id of dead) console.error(`  [判据] ${id}`);
   for (const id of aggDead) console.error(`  [聚合] ${id}`);
+  for (const id of stageDead) console.error(`  [阶段] ${id}`);
   console.error('\n这类逻辑在报告里照样有结论，但它不约束任何东西。要么补一条能守住它的测试，');
   console.error('要么承认它不是判据。');
   process.exit(1);
 }
-console.log(`全部 ${checks.length} 条判据 + ${AGG_KINDS.length} 种聚合改坏方式都接了线：任何一个被改坏，都有断言会红。`);
+console.log(`全部 ${checks.length} 条判据 + ${AGG_KINDS.length} 种聚合改坏方式 + ${STAGE_KINDS.length} 种阶段改坏方式都接了线：任何一个被改坏，都有断言会红。`);
