@@ -386,7 +386,54 @@ function uncertainties(contract) {
  * @param {object} route classify() 的结果
  * @returns {object} 与 buildContract 同构的契约
  */
-function minimalContract(text, route, pick) {
+/**
+ * 把「开工前确认」的答案原文，翻译成**能进 plan 的硬设定条目**。
+ *
+ * 起因（2026-12-14 真机）：用户在第一轮卡片里填了 89 个字符（trace 有 len 记录），答案也确实
+ * 进了上下文（那条"重新开始"消息 len=271 里能看到），但**方案一个字都没变** —— 因为
+ * `minimalContract` 只用「用户原话」生成 plan，答案被降级成 constraints 末尾的一句备注。
+ * 于是用户看到的是："我填了，它根本没照着做。"
+ *
+ * 答案原文形态（前端 W_() 拼出来的）：
+ *   • 画面视角想做成哪种？\n  → 第三人称跟着角色走\n• 先做到多大？\n  → 三关\n补充：主角是恐龙娘
+ * 这里把它洗成 ["画面视角想做成哪种？=第三人称跟着角色走", "先做到多大？=三关", "补充：主角是恐龙娘"]。
+ * 用户没答的项（→ (未选)）直接丢掉 —— 别把"没答"写成"要求"。
+ */
+function answersToSettings(answers) {
+  const raw = String(answers || '').trim();
+  if (!raw) return [];
+  const out = [];
+  let curQ = '';
+  for (const line of raw.split(/\n/)) {
+    const t = line.trim();
+    if (!t) continue;
+    if (t.startsWith('•')) {
+      curQ = t.replace(/^•\s*/, '').replace(/[（(]不说我就按：.*?[）)]\s*$/, '').trim();
+      continue;
+    }
+    const m = t.match(/^→\s*(.*)$/);
+    if (m) {
+      const a = m[1].trim();
+      if (!a || /^\(未选\)$/.test(a) || a === '其他') {
+        // 「→ 其他」后面通常跟「补充：xxx」，单独这一行没有信息量
+        continue;
+      }
+      out.push((curQ ? curQ + '=' : '') + a);
+      continue;
+    }
+    const s = t.match(/^补充[:：]\s*(.*)$/);
+    if (s) {
+      const a = s[1].trim();
+      if (a) out.push('补充：' + a);
+      continue;
+    }
+    // 用户直接打字（不带任何标记）
+    if (t.length >= 2) out.push(t);
+  }
+  return out;
+}
+
+function minimalContract(text, route, pick, answers) {
   const goal = String(text || '').trim();
   const scope = (route && route.scope) || SCOPE.SIMPLE;
   // ★ M11：按档位分。PROJECT/UNCERTAIN 加"先探环境"这一步 —— 39 轮那次的真凶：
@@ -403,9 +450,17 @@ function minimalContract(text, route, pick) {
         script: '能跑起来的脚本', doc: '文本文件',
       }[pick.form] || pick.form) + '。理由：' + String(pick.reason || '').replace(/\s+/g, ' ').slice(0, 160))
     : '';
+  const settings = answersToSettings(answers);
+  // ★ 2026-12-14：用户确认过的设定必须写进 plan 本体，而不是 constraints 末尾的一句备注 ——
+  //   备注会被"只依据上面 system 里的方案，之前历史一律不算数"这句话直接压过去。
+  //   措辞写"以此为准、不许改"：执行员没有判断力，语气一软它就会自己重挑一遍。
+  const settingStep = settings.length
+    ? '用户在开工前确认过的设定（以此为准，逐条落实，**不许替换成你自己的偏好**）：' + settings.join('；')
+    : '';
   const plan = isProject
     ? [
         ...(pickLine ? [pickLine] : []),
+        ...(settingStep ? [settingStep] : []),
         '动手前先看上下文里的【本机环境读数】—— 那是系统刚刚真跑命令探测出来的结果，'
           + '里面写明了要用的工具在不在、装在哪、什么版本。有就直接用它的全路径；'
           + '缺就按它给的命令先装上（包管理器装不了就下便携版解压即用），装完跑一次 --version 把读数记下来；'
@@ -414,6 +469,7 @@ function minimalContract(text, route, pick) {
         '做完把产物读回来核对一遍：路径对不对、能不能打开、用户原话里的每一条要求逐条对得上',
       ]
     : [
+        ...(settingStep ? [settingStep] : []),
         '照用户原话原样执行（这句话没有歧义，不拆步）：' + goal,
         '做完把产物读回来核对一遍，确认内容和用户说的逐字一致',
       ];
@@ -421,14 +477,18 @@ function minimalContract(text, route, pick) {
     ? [
         '产物存在，而且用户能真的打开它',
         '用户原话里提到的每一条要求都落实了（没说清的地方按用户确认过的答复来）',
+        ...(settings.length ? ['开工前确认的设定逐条兑现了：' + settings.join('；')] : []),
       ]
-    : ['产物存在、能打开，内容与用户原话里的要求逐字对得上'];
+    : [
+        '产物存在、能打开，内容与用户原话里的要求逐字对得上',
+        ...(settings.length ? ['开工前确认的设定逐条兑现了：' + settings.join('；')] : []),
+      ];
   return {
     goal,
     deliverables: [],
     plan,
     acceptance,
-    constraints: [],
+    constraints: settings.length ? ['用户已确认：' + settings.join('；')] : [],
     ambiguities: [],
     questions: [],
     scope,
@@ -498,6 +558,9 @@ const IS_3D_CREATE = /3d/i;
 const NOT_GAME_3D_RE = /(模型|打印|图表|柱状图|饼图|折线|散点|可视化|渲染图|户型|建模)/;
 const FORM_SAID_RE = /(网页|网站|页面|html|exe|可执行|安装包|客户端|双击|小程序|命令行|终端|\bapp\b)/i;
 const VIEW_SAID_RE = /(第一人称|第三人称|俯视|顶视|顶视角|侧视|横版|竖版|鸟瞰|视角|2d|2\.5d)/i;
+// ★ 2026-12-14：美术风格与剧情。判据只看"用户有没有自己说过"，说过就不问（别复读他刚讲的话）。
+const ART_SAID_RE = /(像素|pixel|低多边形|low.?poly|卡通|二次元|写实|手绘|水墨|赛博|蒸汽波|极简|卡通渲染|toon)/i;
+const STORY_SAID_RE = /(剧情|故事|情节|叙事|对白|台词|开场|结局|不需要剧情|不要剧情|直接玩|直接开玩)/i;
 // ★ M11：补中文数字。「三关」「一关」匹不上 \\d+关，于是用户明明说了规模
 //   还被追问一句（单测抓到：「做个 3D 贪吃蛇，双击 exe，第一人称，三关」）。
 const SCALE_SAID_RE = /(\d+\s*关|[一二三四五六七八九十]+关|几关|关卡数|关数|多少关|难度|规模|多大|几步|几张|几页|几节|章节|一局)/i;
@@ -513,12 +576,49 @@ function clarifyQuestions(text, route, pick) {
     try { r = classify(s); } catch (e) { r = { scope: SCOPE.UNCERTAIN }; }
   }
   if (r.scope === SCOPE.CHAT) return [];
+  // ★ 2026-12-14：用户明确说「不用问 / 直接做」⇒ 零提问。
+  //   这条判据原来只写在 roleAgents.buildContract 里，clarifyQuestions 自己不认 ——
+  //   于是任何一个直接调用它的地方（包括测试与将来的新入口）都会照旧弹 5 张卡。
+  //   「要不要问」的判据只能有一处真相，放在这里。
+  if (/(别问|不用问|不要问|直接做|直接干|你决定|随便|你看着办)/.test(s)) return [];
+  // ★ 2026-12-14：没有任何"造物/动作"信号的短句 ⇒ 零提问。
+  //   实测：「你好」「谢谢你」「今天天气不错」的 classify 都落到 UNCERTAIN（这是既有行为，
+  //   不去动它），然后被 ④ 通用造物分支接住，问出「做成什么形式/先做到什么程度」——
+  //   对一个打招呼的人问这两句，比不问更糟。判据用任务信号正则，不看句子长短。
+  //   ★ 改稿类（「把 X 改成 Y」）不含造物词，但它是明确的任务 —— 必须放行，否则改稿一题不问。
+  const hasTaskSignal = PROJECT_RE.test(s) || COMPOSE_RE.test(s) || ACTION_RE.test(s)
+    || /(改成|改为|换成|替换|修改|调整|重写|升级)/.test(s);
+  if (!hasTaskSignal) return [];
   const out = [];
   // ⓪ 已经点名了「什么文件 + 里面放什么」⇒ 没有方向性歧义，一条都不用问。
   //   反例（本次单测抓到）：「建个文件内容 abc123」落到 UNCERTAIN 兜底后仍问了"做到什么程度"——
   //   这类需求一句话就干完了，多问一句都是打扰。
   if (/文件/.test(s) && /(内容|里面|写入|存入|放)/.test(s)) return [];
   const add = (q, options, def, why) => out.push({ q: q, options: options, default: def, level: 'blocking', why: why });
+
+  // ⓪·5【改稿优先于造物】「把 X 改成 Y」必须先确认改动范围 —— 且必须在游戏/网页/程序分支**之前**判。
+  //   踩过的坑：`把游戏里的主角改成恐龙` 先被 ① 游戏分支接住，问出「技术方案/美术风格/剧情/规模」
+  //   四道需求题 —— 人家只是改个角色，被当成要重做一个新游戏。
+  //
+  //   真机事故（2026-12-14）：用户说「把地鼠娘改成恐龙」，产物里被改成「恐龙娘」（"娘"字面留着），
+  //   而 exe 文件名还是「打地鼠娘3D.exe」、product_name 还是「Mole Girl 3D」、file_description
+  //   还是「mole girls」—— 一处都没跟着改，全程也没问一句。改稿最常见的两种翻车就是
+  //   「只改了看得见的那处」和「顺手把别的也改了」，所以这一题问的是范围，不是需求。
+  const EDIT_SAID_RE = /(改成|改为|润色|优化|校对|检查|修订|重写|翻译|排版|调整|修改|换成|缩短|扩写|改一下|润一下|替换)/;
+  // 纯文本类（润色一段话/改个邮件）问"范围"是纯打扰 —— 它本来就没有"其它地方"。
+  const PURE_TEXT_EDIT_RE = /(这段话|这句话|这封邮件|文案|措辞|语法|错别字|语气|格式|标点)/;
+  if (EDIT_SAID_RE.test(s)) {
+    // 纯文本改动（润色一段话）没有"其它地方"，问了就是打扰 —— 也绝不能掉进下面的造物分支
+    if (PURE_TEXT_EDIT_RE.test(s)) return out;
+    add('这次改，范围到哪？（默认只动你点名的那一处）',
+      [
+        '只改我点名的那一处，别的地方都别动',
+        '和它直接相关的一起改（名字/素材/文案/文件名）',
+        '我要重新做一版',
+      ],
+      '只改我点名的那一处，别的地方都别动', '改动范围');
+    return out.slice(0, 1);
+  }
 
   // ★★【M14 · 2026-12-11】选型已定时，不再问"做成什么形态" ────────────────
   // 事故现场（老板真机，需求「做一个 3D涂鸦跳跃 主角是一个猫咪 跳的是猫抓板」）：
@@ -532,16 +632,25 @@ function clarifyQuestions(text, route, pick) {
   const decided = !!(pick && pick.ok && Number(pick.confidence) >= 0.75);
   const pickName = decided ? String(pick.name || '') : '';
 
-  // ① 游戏类（含 3D 造物）：形态 / 视角 / 规模
+  // ① 游戏类（含 3D 造物）：技术方案 / 视角 / 美术风格 / 剧情 / 规模
   const is3dGame = IS_3D_CREATE.test(s) && !NOT_GAME_3D_RE.test(s);
-  if (GAME_RE.test(s) || is3dGame) {
-    // 形态：只有 techPick 判不出、或用户没说形态时才问。
-    // ★ 默认值从「用浏览器打开网页玩」改成空 —— 那一行字是事故的直接成因：
-    //   用户不答，就按"网页"开工。没有结论时应当以首选项（exe）为默认，而不是最弱的那个。
-    if (!decided && !FORM_SAID_RE.test(s)) {
-      add('做好之后你想怎么打开它？',
-        ['双击一个 exe 直接玩', '用浏览器打开网页玩', '两种都要'],
-        '', '形态');
+  const isGame = GAME_RE.test(s) || is3dGame;
+  if (isGame) {
+    // ★★ 2026-12-14【技术方案也进卡片，但把推荐写在选项里】★★
+    //   老板吐槽原话：「他给到的选择范围窄到爆，比如游戏引擎，godot还是网页，美术风格，
+    //   需不需要剧情，都没问题直接做出来」。也就是说：不是"问了烦"，是"没问就自己定了"。
+    //   但 M14 的另一条原话也不能违背：「他只问需求，没有自己去想办法是不是用 godot 来做更好」。
+    //   两者的交集只有一个做法：**把结论摆上桌让他否决**，而不是把取舍题扔给他做。
+    //   所以选项第一项永远是 techPick 的推荐（带理由），他点一下就能换，不点就按推荐做。
+    if (!FORM_SAID_RE.test(s)) {
+      const rec = pickName || 'Godot 4';
+      add('用什么做？（我按需求选了推荐项，你不想改就点第一个）',
+        [
+          rec + '（推荐，做成双击就能玩的程序）',
+          '网页版，浏览器直接打开（方便分享，手机上也能玩）',
+          '我不懂这些，你定',
+        ],
+        rec, '技术方案');
     }
     // ★ M14：视角只在 3D 时问 —— 2D 游戏（消消乐/贪吃蛇）没有相机复杂度，
     //   问"第一人称还是俯视"是纯粹的骚扰。3D 才真的"选错就重做"（相机和控制器完全不同）。
@@ -551,12 +660,25 @@ function clarifyQuestions(text, route, pick) {
         decided && /跳跃|跑酷|横版|平台/.test(s) ? '侧视跟着角色走，键盘控制左右和跳' : '俯视看整张图，键盘控制',
         '视角');
     }
+    // ★ 2026-12-14：美术风格是"选错就得全部重做素材"的项 —— 做完了才说想要像素风，
+    //   等于所有贴图白画。用户明确点过这条没被问，所以固定问。
+    if (!ART_SAID_RE.test(s)) {
+      add('美术风格想要哪种？',
+        ['像素风（复古，体量小）', '低多边形 low-poly（清爽，3D 常用）', '卡通渲染（颜色鲜亮）', '写实一点'],
+        '低多边形 low-poly（清爽，3D 常用）', '美术风格');
+    }
+    // ★ 2026-12-14：要不要剧情决定"要不要写对话/关卡叙事"这一步做不做，用户明确点过。
+    if (!STORY_SAID_RE.test(s)) {
+      add('需不需要剧情？',
+        ['不用，打开就能直接玩', '一句话设定就行（比如"你是只地鼠，要躲开锤子"）', '要简单开场剧情'],
+        '不用，打开就能直接玩', '剧情');
+    }
     if (!SCALE_SAID_RE.test(s)) {
       add('先做到多大？',
         ['先一关能玩通', '三关', '越多越好'],
         '先一关能玩通', '规模');
     }
-    return out.slice(0, 3);
+    return out.slice(0, 6);
   }
 
   // ② 网页 / 站点：给谁看 / 要不要存数据
@@ -584,12 +706,47 @@ function clarifyQuestions(text, route, pick) {
     return out.slice(0, 1);
   }
 
+  // ③·5 程序 / 工具类（老板原话：「那我如果做别的方面的工作的开发一个程序之类的呢？」）
+  //   非游戏类也要问清"怎么运行 / 给谁用 / 做到什么程度"，否则同样会闷头做错形态。
+  if (/(程序|软件|工具|脚本|爬虫|批处理|自动化|插件|客户端|系统|exe|命令行)/i.test(s)
+      && !/(网页|网站|页面|站点)/.test(s)) {
+    if (!FORM_SAID_RE.test(s)) {
+      const rec = pickName || 'Python 脚本';
+      add('做成什么形态？（我按需求选了推荐项）',
+        [rec + '（推荐）', '双击运行的窗口程序（exe）', '在命令行里跑就行'],
+        rec, '形态');
+    }
+    if (!AUDIENCE_SAID_RE.test(s) && !DATA_SAID_RE.test(s)) {
+      add('这个工具主要谁用、怎么用？',
+        ['就我自己用，随手跑一下', '要让同事也能用（要简单点）', '给客户用（要像正式软件）'],
+        '就我自己用，随手跑一下', '使用场景');
+    }
+    if (!SCALE_SAID_RE.test(s)) {
+      add('先做到什么程度？',
+        ['能跑通的最小可用版本', '基本完整，常见情况都覆盖', '尽量完整，边界情况也处理'],
+        '能跑通的最小可用版本', '规模');
+    }
+    return out.slice(0, 3);
+  }
+
+  // ④ 文档 / 报告类：结构、长度、给谁看
+  //   起因同上：报告类不问清结构，做出来 3000 字散文，用户要的是三段式清单。
+  if (/(报告|方案|文档|总结|周报|日报|策划|文案|ppt|幻灯片|简历|分析)/i.test(s)) {
+    if (!AUDIENCE_SAID_RE.test(s)) {
+      add('这份东西给谁看？',
+        ['给老板/领导看，要结论先行', '给客户看，要正式一点', '给我自己看，能看懂就行'],
+        '给老板/领导看，要结论先行', '受众');
+    }
+    if (!/（?(\d+\s*(字|页|张)|篇幅|多少字|多长)/.test(s)) {
+      add('大概要多长？',
+        ['一页纸搞定（要点式）', '两三页（有说明有细节）', '详细版，越长越全'],
+        '一页纸搞定（要点式）', '篇幅');
+    }
+    return out.slice(0, 2);
+  }
+
   // ④ 通用造物：只说「做个 X」没说形态
-  // ★ M11：「改已有的东西」不属于造物，形态已经存在了。
-  //   实测误判：「帮我把这段话改成正式一点的邮件」被反问「做成什么形式/什么程度」
-  //   —— 人家已经说了是邮件。
-  const EDIT_SAID_RE = /(改成|改为|润色|优化|校对|检查|修订|重写|翻译|排版|调整|修改|换成|缩短|扩写|改一下|润一下)/;
-  if (EDIT_SAID_RE.test(s)) return out;
+  // ★ M11：「改已有的东西」不属于造物 —— 改稿已在上面的 ⓪·5 分支提前返回，不会走到这里。
   if (r.scope === SCOPE.PROJECT || r.scope === SCOPE.UNCERTAIN) {
     // ★ M14：同上 —— 形态已由 techPick 定下就不问；默认值不再兜"一个网页"。
     if (!decided && !FORM_SAID_RE.test(s) && !/(文档|报告|方案|ppt|幻灯片|表格|简历|文件)/i.test(s)
@@ -626,6 +783,7 @@ module.exports = {
   splitConstraints,
   uncertainties,
   minimalContract,
+  answersToSettings,
   route,
   clarifyQuestions,
 };

@@ -8,7 +8,7 @@
   "scripts": {
     "start": "electron .",
     "start:demo": "node scripts/start-demo.mjs",
-    "test": "node tests/checks.test.mjs && node tests/workspace-scan.test.mjs && node tests/verdict.test.mjs && node tests/stage-machine.test.mjs && node tests/controller.test.mjs",
+    "test": "node tests/checks.test.mjs && node tests/workspace-scan.test.mjs && node tests/verdict.test.mjs && node tests/stage-machine.test.mjs && node tests/controller.test.mjs && node tests/reasoning.test.mjs && node tests/clarify.test.mjs",
     "gate:sanitize": "node tools/sanitize.mjs --check src dist skills tests tools docs README.md LICENSE",
     "gate:syntax": "node tools/syntax.mjs",
     "gate:checks": "node gates/sse-error-contract.mjs",

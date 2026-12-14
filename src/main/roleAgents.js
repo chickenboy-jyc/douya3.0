@@ -300,7 +300,7 @@ const INTAKE_SYSTEM = [
  * @returns {Promise<{ok:boolean, contract:object|null, text:string}>}
  *   text 是可以展示给用户看的"我理解你要的是…"人话版；失败时 ok=false，调用方回落原话。
  */
-async function buildContract({ baseURL, apiKey, model, userText, identity, history, askedBefore, clarifyRound, maxClarifyRounds, env, techPick }) {
+async function buildContract({ baseURL, apiKey, model, userText, identity, history, askedBefore, clarifyRound, maxClarifyRounds, env, techPick, answers }) {
   const diag = {};
   const parts = [];
   const round = Number.isFinite(Number(clarifyRound)) ? Number(clarifyRound) : (askedBefore ? 1 : 0);
@@ -341,7 +341,7 @@ async function buildContract({ baseURL, apiKey, model, userText, identity, histo
     let _route = null;
     try { _route = _tr && _tr.classify ? _tr.classify(_ut) : null; } catch (e) { _route = null; }
     let c = null;
-    try { c = _tr ? _tr.minimalContract(_ut, _route, _pick) : null; } catch (e) { c = null; }
+    try { c = _tr ? _tr.minimalContract(_ut, _route, _pick, answers) : null; } catch (e) { c = null; }
     if (c) {
       // 该问什么由规则给（用户已经说过的就不问），到顶轮一律清空 —— 与原 atCeiling 同义。
       let qs = [];
@@ -354,7 +354,11 @@ async function buildContract({ baseURL, apiKey, model, userText, identity, histo
       // 用户答的"A / 网页"不在词表里 ⇒ 会把同样三句一字不改地再问一遍（必然发生，不是概率问题）。
       // 与其复读，不如问一轮就干；用户答复里真没说清的，M10 的硬闸门（拦副作用动作 +
       // 回灌问题清单）还有一层兜底。
-      if (atCeiling || round >= 1) qs = [];
+      // ★ 2026-12-14：到顶轮 / 第 2 轮起清空**需求类**问题（问过就别复读），
+      //   但「改动范围」必须留下 —— 它问的不是需求，是"这次改到哪儿"。
+      //   真机事故：第二轮说「把地鼠娘改成恐龙」，`round>=1` 把 qs 清空 ⇒ 一句话都没问，
+      //   产物里擅自扩写成「恐龙娘」，exe 名与元数据还留着旧名字。
+      if (atCeiling || round >= 1) qs = qs.filter((x) => x && x.why === '改动范围');
       // 用户说「不用问 / 直接做」就是明确授权。backend 的 _noAsk 管得到它自己那条路，
       // 管不到这里的短路分支（短路在 buildContract 内部返回，不经过 backend 的 _askNow 前判断），
       // 所以这里必须自己判一次，否则「不用问，直接做一个贪吃蛇」会被反问三句。

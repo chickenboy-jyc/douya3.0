@@ -165,6 +165,16 @@ function askLevel(question, cfg) {
       q: n.q, def: '', options: n.options };
   }
   // ② 客观不可逆 ⇒ L4 阻塞型，无默认值。哪怕甲申请"默认型也不许阻塞"。
+  //   ★ 2026-12-14 前置一条：改稿范围确认也算"不问就一定做错"。
+  //   真机事故：第二轮用户说「把地鼠娘改成恐龙」，产物里被扩写成「恐龙娘」（"娘"字面留着），
+  //   exe 文件名 / product_name / file_description 三处还是旧名字，全程没问一句。
+  //   它的默认值虽然安全（只改点名那一处），但"没显示出来"就等于用户没机会纠正 ——
+  //   所以必须 L4 弹出来。
+  if (/(改动范围|这次改.{0,6}范围|范围到哪|改到(哪|什么)程度)/.test(n.q)) {
+    return { level: ASK_LEVEL.L4, askForm: 'blocking', blocking: true,
+      why: '改稿范围必须在动手前确认（不问就会擅自扩写或漏改文件名/元数据）',
+      q: n.q, def: n.def, options: n.options };
+  }
   if (irreversible) {
     return { level: ASK_LEVEL.L4, askForm: 'blocking', blocking: true,
       why: '涉及不可逆/对外/花钱后果，必须等明确回答，不许给默认值', q: n.q, def: '', options: n.options };

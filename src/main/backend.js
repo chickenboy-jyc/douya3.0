@@ -3274,6 +3274,42 @@ function hasReasoningLossyToolTurn(messages) {
   );
 }
 
+/**
+ * 回传占位文本：用于「带 tool_calls 但上游没吐 reasoning」的历史轮。
+ * 只在上行请求体里出现，不写回 conversation（否则执行记录/UI 会把占位当真实推理）。
+ */
+const REASONING_BACKFILL_TEXT = '（本轮未返回推理内容）';
+
+/**
+ * 把历史里「缺 reasoning_content 的工具轮」补成契约合法的形态，供**上行请求**使用。
+ *
+ * 为什么必须补，而不是像旧实现那样「干脆把思考永久关掉」（2026-12-14 真机事故）：
+ *   旧 wantThink() 带 `!hasReasoningLossyToolTurn(conversation)`，语义是「只要历史里出现过一轮
+ *   缺推理的工具轮，本次请求剩余所有轮次都不许再思考」。触发条件极其廉价 ——
+ *   上游在 thinking=true 下**只回 tool_calls 不回 reasoning** 就会出现这种轮次（真机 trace：
+ *   第二轮 turn 0 请求 thinking=true、thinkingLen=0、toolCalls=2）。于是：
+ *     · 第二轮 39 轮全部 thinking=false，用户看到的就是「不思考直接出活」；
+ *     · 而且它是**静默**的：不报错、不提示、trace 里只有 thinking:false，没人会想到是守卫干的。
+ *   把缺推理的轮次补成占位再上行，契约依然合法（上游只校验字段存在与可用），
+ *   思考就能继续开着；万一上游仍不认，下面的 400 自愈分支（thinkForcedOff）会兜底降级。
+ *
+ * 零拷贝纪律：没有任何 lossy 轮时原样返回入参（`pv.messages === conversation` 这条既有不变量不变），
+ *   只有真需要补时才复制一份，绝不原地改 conversation。
+ */
+function hardenReasoningHistory(messages) {
+  if (!Array.isArray(messages)) return messages;
+  let changed = false;
+  const out = messages.map((m) => {
+    if (m && m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0 &&
+        (typeof m.reasoning_content !== 'string' || m.reasoning_content === '')) {
+      changed = true;
+      return Object.assign({}, m, { reasoning_content: REASONING_BACKFILL_TEXT });
+    }
+    return m;
+  });
+  return changed ? out : messages;
+}
+
 // ===== 深度思考（thinking）判定：多信号综合 =====
 // 背景（2026-09-15 修复）：原实现只用一条 DEEP_THINK_HINTS 正则去「猜用户措辞」决定是否深度思考，
 // 导致 agent 任务里最高频的跟进指令（继续 / 再试一下 / 修一下 / 部署 / 上线 / 看下有没有问题 …）
@@ -3282,9 +3318,10 @@ function hasReasoningLossyToolTurn(messages) {
 // 以保证「闲聊不被拖慢」（实测 high ≈ 11.1s / none ≈ 2.1s，慢 6~8 倍）。
 // 所有信号均在本地同步完成：零网络、零模型调用、零 I/O（只在内存里判字符串）。
 //
-// ⚠️ 判定必须在一个请求的**第 0 轮**就算对并锁定（见 runAgentLoop 内的注释与 hasReasoningLossyToolTurn 守卫）：
-//    thinking 契约要求工具轮 assistant 的 reasoning_content 原样回传；若第 0 轮判 none 又调了工具，
-//    该轮 assistant 天生没有 reasoning_content，之后各轮会被守卫永久关闭，无法中途「补开」。
+// ⚠️ 判定必须在一个请求的**第 0 轮**就算对并锁定（见 runAgentLoop 内的注释）：
+//    thinking 契约要求工具轮 assistant 的 reasoning_content 回传；第 0 轮判 none 又调了工具，
+//    该轮 assistant 天生没有 reasoning_content —— 现在由 hardenReasoningHistory 在上行请求里补占位，
+//    不再像旧实现那样把整个请求后续轮次的思考全部关掉（2026-12-14 真机事故，见该函数头注）。
 
 /**
  * 信号③（降级为加分项）——动作/产物关键词：用户明确要「做一件事/产出」。
@@ -7221,19 +7258,23 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
   // ===== 深度思考判定：请求开始时算一次并锁定（多信号综合，全程 high/none 一致，不中途翻转）=====
   // 信号来源（任一命中即开，见模块级 thinkSignals）：① 历史/请求内已有工具活动 ② 本次带附件
   // ③ 动作/产物关键词 ④ 短促跟进指令（继续 / 再试 / 修一下 / 部署 / 上线 / 看下有没有问题 …）。
-  // ★ 必须在第 0 轮就开对：thinking 契约要求「工具轮的 assistant.reasoning_content 需原样回传」，
-  //   若第 0 轮判 none 又调了工具，该轮 assistant 天生没有 reasoning_content，之后各轮会被
-  //   hasReasoningLossyToolTurn 守卫永久关闭（原 didToolCall「调工具后自动开思考」补偿因此不可达）。
-  //   所以唯一安全的路径是「开头就判对」，而不是中途补开。
+  // ★ 必须在第 0 轮就开对：thinking 契约要求「工具轮的 assistant.reasoning_content 需回传」，
+  //   若第 0 轮判 none 又调了工具，该轮 assistant 天生没有 reasoning_content。
+  //   旧实现在这里靠 hasReasoningLossyToolTurn 把后续轮次永久关掉来躲契约；现在改成
+  //   hardenReasoningHistory 上行补占位（2026-12-14），思考不再被一次 lossy 连坐。
   const thinkReasons = thinkSignals(payload, conversation);
   const deepThink = !isShopping && thinkReasons.length > 0;
   if (process.env.DOUYA_DEBUG_THINK === '1') {
     console.log('[DEBUG think] signals=' + JSON.stringify(thinkReasons) + ' deepThink=' + deepThink);
   }
-  // 本次请求是否开启 thinking。deepThink 在请求内锁定；thinkForcedOff 与 lossy 守卫只会把 true 变 false，
-  // 绝不会 false→true 翻转（保证同一请求内 high/none 一致，不触发 thinking 契约违约）。
-  const wantThink = () =>
-    !isShopping && !thinkForcedOff && deepThink && !hasReasoningLossyToolTurn(conversation);
+  // 本次请求是否开启 thinking。deepThink 在请求内锁定；只有 thinkForcedOff（真撞上契约 400 之后）
+  // 会把 true 变 false，绝不会 false→true 翻转（保证同一请求内 high/none 一致，不触发契约违约）。
+  //
+  // ★ 2026-12-14 移除 lossy 守卫：旧写法 `&& !hasReasoningLossyToolTurn(conversation)` 让
+  //   「历史上出现过一次缺推理的工具轮」永久关掉本请求所有轮次的思考（真机 trace 实证：一次
+  //   静默 lossy ⇒ 整整 39 轮零思考，且用户完全看不出来）。契约合法性改由 hardenReasoningHistory
+  //   在**上行请求**上补齐，见该函数头注。这里不再拿历史当连坐理由。
+  const wantThink = () => !isShopping && !thinkForcedOff && deepThink;
 
   // 解析用户本次上传/选择的本地文件，把内容追加为一条 system 上下文供模型阅读
   const attachedText = await resolveAttachments(payload.attachments, skills, cfg);
@@ -10766,9 +10807,16 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
               userText: intentText,
               identity: payload && payload.username ? ('当前使用者：' + payload.username) : undefined,
               history: '', askedBefore: true, clarifyRound: 1, maxClarifyRounds: 1,
-              // ★ M14：答复轮也要带选型结论，否则重建的契约丢了 techChoice，
+              // ★★ M14：答复轮也要带选型结论，否则重建的契约丢了 techChoice，
               //   方案文本里"用什么做：Godot 4"那一行会消失，执行员也就拿不到选型约束。
               techPick: _pick0,
+              // ★★ 2026-12-14【答案必须真的改变方案】★★
+              //   真机事故：用户在卡片里填了 89 字（trace 有 len），答案也确实进了上下文，
+              //   但 plan 与提问前**一字未变** —— 因为规则契约只用「原话」生成方案，答案只被塞进
+              //   constraints 末尾当备注，随后又被"只依据 system 里的方案"那句压过去。
+              //   用户看到的就是"我填了它没照做"。现在把答案作为 answers 传进去，
+              //   minimalContract 会把它写成 plan 里的硬设定步骤（见 answersToSettings）。
+              answers: _ansTxt,
             });
             if (_rb && _rb.ok && _rb.contract) demandContract = _rb.contract;
           } catch (e) { /* 重建失败就沿用原契约，答复照样进 constraints */ }
@@ -11634,7 +11682,9 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
       //   为什么这样记也不会说谎：下方 taskTrace.llmReq 记的是 `body.messages`，
       //   所以执行记录自动变成「剪枝后真正发出去的那份」—— 不要额外去记 conversation。
       //   未剪时 pv.messages === conversation（同一引用）⇒ 零拷贝、零行为变化。
-      const sendMessages = pv.messages;
+      // ★ hardenReasoningHistory 只补「缺 reasoning_content 的工具轮」的占位，无 lossy 轮时原样返回入参
+      //   （零拷贝不变量不变）；有 lossy 轮时返回复制体，不回写 conversation。
+      const sendMessages = hardenReasoningHistory(pv.messages);
       // ── 执行单元 ⑤ model-call（形态 W）──────────────────────────────────────
       // 块内 3 个同级声明（`body`/`resp` 在外，`turnTools` 在外）⇒ 可包。
       // ok = 最后一次上游响应是不是 2xx；status 记真值（0 = 一次响应都没拿到）。
@@ -11775,9 +11825,13 @@ let suppressMaxTokens = false; // 显式 max_tokens 被上游拒绝后置位：�
             sendPhase('thinking', '深度思考中', Math.max(lastProgress, 20));
           }
           reasoningAcc += delta.reasoning_content;
-          // 真·双模型：乙的思考碎碎念不逐字弹给用户（甲模式下）；phase:'thinking' 与 heartbeat
-          // 已经能让用户知道没卡住。关闭 commMode 时保持原行为，逐字转发。
-          if (!commMode) send({ type: 'reasoning', text: delta.reasoning_content });
+          // ★★ 2026-12-14 改：commMode 下**也**转发思考内容。
+          //   原实现是 `if (!commMode) send(...)` —— 甲乙双模型链路（默认开启）里，
+          //   执行 agent 的全部推理一个字都不发给前端，于是前端那个 .reasoning-block 永远空。
+          //   老板原话：「我觉得你在深度思考可以以文字形式展现出来而并非隐藏，当然要跟正式回复有所区别」。
+          //   隐藏的根源不在折叠按钮，在这里。现在照样发；区分交给前端样式
+          //   （等宽小字 + 左侧绿线 + 虚线分隔，见 index-*.css 的 .reasoning-block）。
+          send({ type: 'reasoning', text: delta.reasoning_content });
         }
         if (delta.content) {
           contentAcc += delta.content;
@@ -16474,7 +16528,7 @@ module.exports = { startBackend, getConfig, defaultConfig,
   //   测试里再复制一份 `/1.5+4` 就是本仓明令禁止的「两条口径」（必然漂移，且漂移时两边都绿）。
   //   导出纯函数不改任何运行时行为。
   planToolResultPrune, pruneToolResults, toolResultPruneEnabled, estimateTokens,
-  CTX_COMPRESS_FLOOR, CTX_COMPRESS_HARD_CAP, CTX_COMPRESS_SHARE, CTX_KEEP_RECENT_GROUPS, CTX_MIN_GROUPS, PRUNE_THRESHOLD_CHARS, PRUNE_HEAD_CHARS, PRUNE_TAIL_CHARS, PRUNE_MARK, runSapiRecognize, resolveAttachments, isReasoningContractError, hasReasoningLossyToolTurn, runAgentLoop, maskSecrets, CONFIRM_TOOLS, confirmTargetKey, authTierOf, needsUserConfirm, isAlwaysConfirm, isFailureResult, thinkSignals, decideThink, getSkills, abortTask, buildTaskStateSummary, readTaskRecords, addUsage, enqueueUsageReport, flushUsageReports, rememberAuthToken, loadUsageQueue, loadAuthToken, __usageTestSeam, __usageQueueSnapshot,
+  CTX_COMPRESS_FLOOR, CTX_COMPRESS_HARD_CAP, CTX_COMPRESS_SHARE, CTX_KEEP_RECENT_GROUPS, CTX_MIN_GROUPS, PRUNE_THRESHOLD_CHARS, PRUNE_HEAD_CHARS, PRUNE_TAIL_CHARS, PRUNE_MARK, runSapiRecognize, resolveAttachments, isReasoningContractError, hasReasoningLossyToolTurn, hardenReasoningHistory, REASONING_BACKFILL_TEXT, runAgentLoop, maskSecrets, CONFIRM_TOOLS, confirmTargetKey, authTierOf, needsUserConfirm, isAlwaysConfirm, isFailureResult, thinkSignals, decideThink, getSkills, abortTask, buildTaskStateSummary, readTaskRecords, addUsage, enqueueUsageReport, flushUsageReports, rememberAuthToken, loadUsageQueue, loadAuthToken, __usageTestSeam, __usageQueueSnapshot,
   // 2026-11-11：僵尸任务回收（修「跑不完」根因之二）。导出 reapDanglingRuns 是为了让门禁**真跑**它：
   // 造一条 status='running' 的记录进临时库 → 断言被改成 'interrupted' 且写回没碰别的记录。
   // 只 grep 源码里有没有 `status !== 'running'` 挡不住"写回时顺带覆盖了 done 记录"这种事故。

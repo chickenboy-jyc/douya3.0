@@ -38,7 +38,7 @@ jobs:
       - name: 语法门禁
         run: npm run gate:syntax
 
-      # `npm test` 跑五个文件：
+      # `npm test` 跑七个文件：
       #   ① tests/checks.test.mjs   —— 判据回归（真机 + 合成语料）
       #   ② tests/workspace-scan.test.mjs —— 交付物发现的排除规则
       #      守的是第 ③ 级「扫盘猜」：真实工作区实测，`_count2.html` / `_diag/probe.html` /
@@ -60,7 +60,18 @@ jobs:
       #      模型据此重跑了 ppt-generate。C 组守"账本说做完、证据不成立 ⇒ 必须作废退回"。
       #      这一层能零依赖测，是因为 planRecovery 的签名本身就吃注入的回调，
       #      不需要真磁盘——上一版我在 known-gaps 里推断错了，已改正。
-      - name: 判据回归 + 工作区扫描 + 聚合结论 + 阶段机 + 控制器
+      #   ⑥ tests/reasoning.test.mjs —— **深度思考链路**（2026-12-14 真机事故）
+      #      真机 trace：第二轮 turn 0 请求 thinking=true、上游返回 reasoning 长度 0 但带 2 个
+      #      tool_calls；这条消息进上下文后被 wantThink 的 !hasReasoningLossyToolTurn 判成
+      #      连坐理由，**之后 38 轮全部 thinking=false**，且完全静默。修法是上行请求补占位
+      #      （hardenReasoningHistory），不是删守卫；测试守「补完不再 lossy」+「真实推理
+      #      一字不改」+「零拷贝不污染 conversation」+「harden 确实接在发送链路」。
+      #   ⑦ tests/clarify.test.mjs —— **开工前确认**（2026-12-14 真机事故）
+      #      用户填了 89 字答案，trace 里 len 记着、上下文里也有，但方案一个字没变 ——
+      #      规则契约 minimalContract 只吃「用户原话」。修法：answer 进 plan 本体（硬设定步骤
+      #      + 验收项），并把技术方案/美术风格/剧情/规模都做成可点选项（技术永远带推荐值）。
+      #      另守二轮改稿必须弹「改动范围」卡（此前 clarifyRound>=1 会把问题全部清空）。
+      - name: 判据回归 + 工作区扫描 + 聚合结论 + 阶段机 + 控制器 + 思考链路 + 澄清确认
         run: npm test
 
       # 这一道和上面那道不是重复。
