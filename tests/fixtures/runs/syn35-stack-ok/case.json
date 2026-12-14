@@ -1,0 +1,11 @@
+{
+  "id": "syn35-stack-ok",
+  "synthetic": true,
+  "artifacts": [
+    "main.gd"
+  ],
+  "expect": {
+    "general_stack_match": "pass"
+  },
+  "note": "合成：点名 Godot，产物里有 .gd ⇒ 技术栈一致。"
+}

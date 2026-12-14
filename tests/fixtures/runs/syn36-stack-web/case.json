@@ -1,0 +1,11 @@
+{
+  "id": "syn36-stack-web",
+  "synthetic": true,
+  "artifacts": [
+    "index.html"
+  ],
+  "expect": {
+    "general_stack_match": "fail"
+  },
+  "note": "合成：点名 Godot，却交了网页 ⇒ 技术栈不符。这是这条判据的靶心场景。"
+}

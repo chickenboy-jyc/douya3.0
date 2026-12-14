@@ -1,0 +1,12 @@
+{
+  "id": "syn31-response-placeholder",
+  "synthetic": true,
+  "expectsArtifact": false,
+  "ctx": {
+    "responseText": "收到"
+  },
+  "expect": {
+    "general_response_present": "fail"
+  },
+  "note": "合成：回复只有「收到」这类确认词 ⇒ 纯占位，不算内容。"
+}

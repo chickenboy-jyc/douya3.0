@@ -1,0 +1,15 @@
+{
+  "id": "syn34-evidence-hollow",
+  "synthetic": true,
+  "expectsArtifact": false,
+  "ctx": {
+    "evidence": {
+      "checks": 5,
+      "evidence": 0
+    }
+  },
+  "expect": {
+    "general_goal_evidence": "unverified"
+  },
+  "note": "合成：检查了 5 次，一次可核的读数都没有，且无产物 ⇒ 只能报 unverified。注意本条判据**没有 fail 档**：\"没验成\"不等于\"验砸了\"，硬判 fail 会把纯表态错记成目标没达成。"
+}

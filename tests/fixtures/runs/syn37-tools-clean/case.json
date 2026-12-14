@@ -1,0 +1,15 @@
+{
+  "id": "syn37-tools-clean",
+  "synthetic": true,
+  "expectsArtifact": false,
+  "ctx": {
+    "toolFailures": {
+      "calls": 12,
+      "unresolved": 0
+    }
+  },
+  "expect": {
+    "general_no_unresolved_failure": "pass"
+  },
+  "note": "合成：12 次工具调用、没有未闭环失败 ⇒ pass。"
+}

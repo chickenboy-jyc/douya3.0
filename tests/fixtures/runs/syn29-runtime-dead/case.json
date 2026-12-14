@@ -1,0 +1,18 @@
+{
+  "id": "syn29-runtime-dead",
+  "synthetic": true,
+  "artifacts": [
+    "dist/CatJump3D.exe"
+  ],
+  "ctx": {
+    "expectsRuntime": true,
+    "runtime": {
+      "status": "fail",
+      "why": "启动后 3 秒退出，未拿到窗口句柄"
+    }
+  },
+  "expect": {
+    "general_runtime_validated": "fail"
+  },
+  "note": "合成：exe 存在但启动即退出 ⇒ 运行验收失败。这条防的是\"文件在就算做完了\"。"
+}

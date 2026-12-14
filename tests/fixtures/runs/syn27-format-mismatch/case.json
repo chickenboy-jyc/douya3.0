@@ -1,0 +1,14 @@
+{
+  "id": "syn27-format-mismatch",
+  "synthetic": true,
+  "artifacts": [
+    "报告.csv"
+  ],
+  "ctx": {
+    "declaredFormat": "xlsx"
+  },
+  "expect": {
+    "general_format_matches": "fail"
+  },
+  "note": "合成：用户点名 xlsx，实际交的是 .csv ⇒ 格式不一致，这是\"交错了东西\"不是\"格式小瑕疵\"。"
+}

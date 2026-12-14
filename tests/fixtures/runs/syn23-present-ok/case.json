@@ -1,0 +1,12 @@
+{
+  "id": "syn23-present-ok",
+  "synthetic": true,
+  "artifacts": [
+    "out.xlsx"
+  ],
+  "expectsArtifact": true,
+  "expect": {
+    "general_deliverable_present": "pass"
+  },
+  "note": "合成：产物真实存在、非空、可读 ⇒ 存在性这一项必须给 pass。原先只有 fail 侧（run19），没有守\"做对了别判死\"的那一侧。"
+}

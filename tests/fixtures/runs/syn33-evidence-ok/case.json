@@ -1,0 +1,15 @@
+{
+  "id": "syn33-evidence-ok",
+  "synthetic": true,
+  "expectsArtifact": false,
+  "ctx": {
+    "evidence": {
+      "checks": 5,
+      "evidence": 3
+    }
+  },
+  "expect": {
+    "general_goal_evidence": "pass"
+  },
+  "note": "合成：5 次检查类调用、3 次给出可对上验收项的读数 ⇒ 有真实证据。"
+}

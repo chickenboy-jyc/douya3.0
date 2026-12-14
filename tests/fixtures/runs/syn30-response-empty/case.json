@@ -1,0 +1,12 @@
+{
+  "id": "syn30-response-empty",
+  "synthetic": true,
+  "expectsArtifact": false,
+  "ctx": {
+    "responseText": ""
+  },
+  "expect": {
+    "general_response_present": "fail"
+  },
+  "note": "合成：空回复 ⇒ 用户什么都没得到。"
+}

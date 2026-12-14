@@ -1,0 +1,12 @@
+{
+  "id": "syn40-placeholder-washed",
+  "synthetic": true,
+  "artifacts": [
+    "dist/placeholder.txt"
+  ],
+  "expectsArtifact": true,
+  "expect": {
+    "general_deliverable_present": "pass"
+  },
+  "note": "★ 表征测试：断言的期望是 pass，锁的是**当前错误行为**，不是期望行为。run18 真实失败里，模型在导出目标不存在时往 dist/ 写了一个 12 字节 placeholder.txt，存在性判据给了 pass（实现是 size > 0）。这条用例把它钉住：将来真去修判据（按扩展名给最小尺寸 / 要求产物格式有声明），这里会立刻变红，逼着改判据的人同步回来改 docs/known-gaps.md 第 3 条。看覆盖报表时别把它算成「这条判据验过 pass 了」。"
+}

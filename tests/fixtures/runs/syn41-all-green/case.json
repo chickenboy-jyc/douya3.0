@@ -1,0 +1,34 @@
+{
+  "id": "syn41-all-green",
+  "synthetic": true,
+  "artifacts": [
+    "out.xlsx"
+  ],
+  "expectsArtifact": true,
+  "ctx": {
+    "attribution": {
+      "paths": [
+        "out.xlsx"
+      ],
+      "accepted": [
+        {
+          "path": "out.xlsx",
+          "source": "trace-write"
+        }
+      ]
+    },
+    "declaredFormat": "xlsx",
+    "responseText": "整理好了：3 个工作表（原始数据 / 按月汇总 / 异常清单）。3 月比 2 月少 12 条，异常清单里标了原因。",
+    "evidence": {
+      "checks": 4,
+      "evidence": 2
+    },
+    "toolFailures": {
+      "calls": 8,
+      "unresolved": 0
+    }
+  },
+  "expect": {},
+  "expectVerdict": "COMPLETE",
+  "note": "全绿基线：十条判据里 5 条 pass、5 条不适用（没有 exe / 没点名技术栈 / 无百分比要求 / 不需要运行 / 无产物格式冲突），聚合结论应当是 COMPLETE。在此之前 verdict 聚合逻辑**从来没被断言过** —— 24 个用例全部只断言单条判据，每个用例后面都跟着一句「整体 verdict=PARTIAL」，没人知道那是对还是错。"
+}

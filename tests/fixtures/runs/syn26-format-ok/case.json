@@ -1,0 +1,14 @@
+{
+  "id": "syn26-format-ok",
+  "synthetic": true,
+  "artifacts": [
+    "报告.xlsx"
+  ],
+  "ctx": {
+    "declaredFormat": "xlsx"
+  },
+  "expect": {
+    "general_format_matches": "pass"
+  },
+  "note": "合成：用户点名 xlsx，产物就是 .xlsx ⇒ 格式一致。"
+}

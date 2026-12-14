@@ -1,0 +1,24 @@
+{
+  "id": "syn25-attributed-untrusted",
+  "synthetic": true,
+  "artifacts": [
+    "out.xlsx"
+  ],
+  "ctx": {
+    "attribution": {
+      "paths": [
+        "out.xlsx"
+      ],
+      "accepted": [
+        {
+          "path": "out.xlsx",
+          "source": "workspace-stale"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "general_artifact_attributed": "fail"
+  },
+  "note": "合成：产物来源是 workspace-stale（工作区里上一轮留下的）⇒ 不许当成本次交付。"
+}

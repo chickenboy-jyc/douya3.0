@@ -1,0 +1,24 @@
+{
+  "id": "syn24-attributed-ok",
+  "synthetic": true,
+  "artifacts": [
+    "out.xlsx"
+  ],
+  "ctx": {
+    "attribution": {
+      "paths": [
+        "out.xlsx"
+      ],
+      "accepted": [
+        {
+          "path": "out.xlsx",
+          "source": "trace-write"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "general_artifact_attributed": "pass"
+  },
+  "note": "合成：归属事实里来源是 trace-write（本任务写入）⇒ 可以归属。"
+}

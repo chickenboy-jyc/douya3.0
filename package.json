@@ -12,7 +12,9 @@
     "gate:sanitize": "node tools/sanitize.mjs --check src dist skills tests tools docs README.md LICENSE",
     "gate:syntax": "node tools/syntax.mjs",
     "gate:checks": "node gates/sse-error-contract.mjs",
-    "verify": "npm run gate:sanitize && npm run gate:syntax && npm run test"
+    "gate:coverage": "node gates/check-coverage.mjs --strict",
+    "gate:mutation": "node gates/mutation.mjs",
+    "verify": "npm run gate:sanitize && npm run gate:syntax && npm run test && npm run gate:coverage && npm run gate:mutation"
   },
   "dependencies": {
     "antd": "^5.22.0",

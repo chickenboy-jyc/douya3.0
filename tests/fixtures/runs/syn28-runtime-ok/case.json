@@ -1,0 +1,18 @@
+{
+  "id": "syn28-runtime-ok",
+  "synthetic": true,
+  "artifacts": [
+    "dist/CatJump3D.exe"
+  ],
+  "ctx": {
+    "expectsRuntime": true,
+    "runtime": {
+      "status": "pass",
+      "why": "exe 有匹配的真实运行通过记录（1 条）"
+    }
+  },
+  "expect": {
+    "general_runtime_validated": "pass"
+  },
+  "note": "合成：需要运行验收的任务，backend 给了匹配的运行通过记录 ⇒ pass。"
+}

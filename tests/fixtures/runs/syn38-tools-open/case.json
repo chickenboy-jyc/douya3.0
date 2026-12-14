@@ -1,0 +1,17 @@
+{
+  "id": "syn38-tools-open",
+  "synthetic": true,
+  "expectsArtifact": false,
+  "ctx": {
+    "toolFailures": {
+      "calls": 12,
+      "unresolved": 2,
+      "lastError": "ENOENT: dist/CatJump3D.exe",
+      "toolSide": 0
+    }
+  },
+  "expect": {
+    "general_no_unresolved_failure": "fail"
+  },
+  "note": "合成：2 处未闭环失败且归属是交付侧（不是工具侧）⇒ 判 fail。"
+}

@@ -1,0 +1,12 @@
+{
+  "id": "syn32-response-ok",
+  "synthetic": true,
+  "expectsArtifact": false,
+  "ctx": {
+    "responseText": "已经整理好了，共 3 个工作表：原始数据、按月汇总、异常清单。按月汇总里 3 月比 2 月少了 12 条，我在异常清单里标了原因。"
+  },
+  "expect": {
+    "general_response_present": "pass"
+  },
+  "note": "合成：实质回复（说了做了什么、有什么发现）⇒ pass。守的是\"别把正常回复判成占位\"。"
+}

@@ -1,0 +1,15 @@
+{
+  "id": "syn39-build-fresh-ok",
+  "synthetic": true,
+  "artifacts": [
+    "dist/CatJump3D.exe"
+  ],
+  "mtime": {
+    "dist/CatJump3D.exe": 0,
+    "main.gd": -30
+  },
+  "expect": {
+    "general_build_fresh": "pass"
+  },
+  "note": "合成：exe 比源码新 30 秒 ⇒ 是改完之后构建的。原先只有 fail 侧（run16），没有守\"重建过了别判死\"的那一侧。"
+}
