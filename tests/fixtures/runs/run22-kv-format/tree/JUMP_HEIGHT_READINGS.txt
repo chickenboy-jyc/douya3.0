@@ -1,0 +1,31 @@
+CATJUMP3D 跳跃高度读数（改前 -> 改后）
+============================================================
+工程：C:\Users\<user>\douya-claw-workspace\catjump3d-godot
+技术栈：Godot 4.7（project.godot 里 config/features="4.7","GL Compatibility"）
+源文件：main.gd 第 10 行 const JUMP_V
+备份：main.gd.bak-jump20（改前原文件，可 diff 对照）
+
+公式：理论跳高 h = v^2 / (2 * g)，g = GRAVITY = 28.0
+------------------------------------------------------------
+改前（main.gd.bak-jump20 第 10 行）：
+  const JUMP_V := 14.4
+  h_before = 14.4^2 / (2 * 28.0) = 207.36 / 56.0 = 3.7029 单位
+
+改后（当前 main.gd 第 10 行）：
+  const JUMP_V := 15.77
+  h_after  = 15.77^2 / (2 * 28.0) = 248.6929 / 56.0 = 4.4409 单位
+
+实测复算（脚本从两份文件里直接取值计算，非手写）：
+  GRAVITY= 28.0
+  JUMP_V_BEFORE= 14.4  H_BEFORE= 3.7029
+  JUMP_V_AFTER= 15.77  H_AFTER= 4.4409
+  RATIO= 1.19933  DELTA_PCT= 19.93
+
+未改动项：
+  SPRING_V := 20.5（弹簧猫抓板，保持原值）
+  GRAVITY  := 28.0（未动）
+
+导出产物：
+  dist\CatJump3D.exe  109,102,120 字节
+  SHA1 a42ed9c924e62bfc1f2d600b53425ffb0a9aae20
+============================================================

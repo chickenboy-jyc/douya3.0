@@ -1,0 +1,13 @@
+{
+  "id": "run22-kv-format",
+  "artifact": "dist/CatJump3D.exe",
+  "expectsArtifact": false,
+  "mtime": {
+    "dist/CatJump3D.exe": 0,
+    "main.gd": -20
+  },
+  "expect": {
+    "general_goal_numeric_consistent": "unverified"
+  },
+  "note": "读数写成键值对（H_BEFORE= / H_AFTER=）+ 分区标题。当前判据读不出 ⇒ 必须诚实报 unverified，不许猜 PASS。"
+}

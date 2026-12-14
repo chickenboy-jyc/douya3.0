@@ -1,0 +1,10 @@
+{
+  "id": "run19-renamed-exe",
+  "artifact": null,
+  "expectsArtifact": true,
+  "mtime": {},
+  "expect": {
+    "general_deliverable_present": "fail"
+  },
+  "note": "上一轮的 exe 被改名成 _prev/_prev2 保留，主文件名消失 ⇒ 用户拿不到约定的交付物。"
+}

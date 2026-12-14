@@ -1,0 +1,13 @@
+{
+  "id": "run17-table-contradiction",
+  "artifact": "dist/CatJump3D.exe",
+  "expectsArtifact": false,
+  "mtime": {
+    "dist/CatJump3D.exe": -49,
+    "main.gd": 0
+  },
+  "expect": {
+    "general_goal_numeric_consistent": "fail"
+  },
+  "note": "同一张读数表里，弹簧猫抓板 +20.00%、普通跳 −16.67% —— 同一指标一升一降，表自己就说有一项被改坏。"
+}

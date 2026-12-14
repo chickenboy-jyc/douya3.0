@@ -1,0 +1,29 @@
+name: checks
+
+# 这个 CI 只干两件事，但两件都是"真跑"：
+#   ① 脱敏门禁：扫到口令/内网 IP/手机号就红（保护的不只是这个仓库，还有被它连着的生产机）
+#   ② 判据回归：用 6 个真机用例断言十条判据的判决，该 FAIL 的必须 FAIL、该 PASS 的必须 PASS
+#
+# 刻意不做的事：不比对本仓库文档里写的数字。文档数字自洽只能证明"作者前后一致"，
+# 证明不了"代码是对的" —— 这两件事差得远。
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # 零依赖：不需要 npm install。判据层只 require fs/path，这是设计结果不是巧合。
+      - name: 脱敏门禁
+        run: npm run gate
+
+      - name: 判据回归（真机语料）
+        run: npm test

@@ -1,0 +1,28 @@
+=== 跳跃高度读数（改前 -> 改后） ===
+工程: catjump3d-godot   引擎: Godot 4.7.stable.official.5b4e0cb0f
+公式: 跳跃高度 h = v^2 / (2*g)   g 改前=28.0 改后=28.0
+
+项目                 改前v       改后v       改前h       改后h       倍率
+普通弹跳            14.400    15.774     3.703     4.443   1.1999
+弹簧抓板            20.500    22.458     7.504     9.006   1.2001
+
+结论: 跳跃高度 3.703 / 7.504 -> 4.443 / 9.006，倍率 1.1999 / 1.2001，即 +19.99% / +20.01%
+
+=== 产物 ===
+EXE: C:\Users\<user>\douya-claw-workspace\catjump3d-godot\dist\CatJump3D.exe
+EXE_BYTES: 109102120 (104.05 MB)
+EXE_SHA1: a4aa3f21c3cd6232cb21a46692dc0c181aa60b38
+EXE_MTIME: 2026-12-14 11:32:04
+
+=== 技术栈核对：exe 内嵌 Godot 引擎特征串 ===
+CONTAINS Godot Engine     : True
+CONTAINS godot            : True
+CONTAINS project.binary   : True
+CONTAINS .pck             : True
+
+=== 工程特征文件 ===
+project.godot        exists=True bytes=1000
+main.tscn            exists=True bytes=161
+main.gd              exists=True bytes=31339
+export_presets.cfg   exists=True bytes=1729
+project.godot config/features: "4.7", "GL Compatibility"

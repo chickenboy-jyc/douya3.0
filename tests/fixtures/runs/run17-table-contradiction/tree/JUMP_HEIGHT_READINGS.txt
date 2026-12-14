@@ -1,0 +1,14 @@
+CatJump3D 跳跃高度读数（改前 -> 改后）
+基线来源: C:\Users\<user>\douya-claw-workspace\catjump3d-godot.baseline-m27\main.gd
+当前来源: C:\Users\<user>\douya-claw-workspace\catjump3d-godot\main.gd
+
+项目                               改前           改后         变化
+普通跳 初速度                     17.2800      15.7744     -8.71%  
+普通跳 跳高                       5.3321       4.4434    -16.67%  v^2/(2g)
+弹簧猫抓板 初速度                   24.6000      26.9479      9.54%  
+弹簧猫抓板 跳高                    10.8064      12.9677     20.00%  v^2/(2g)
+重力                          28.0000      28.0000      0.00%  
+
+exe: C:\Users\<user>\douya-claw-workspace\catjump3d-godot\dist\CatJump3D.exe  109102136 字节
+exe 内明文命中 JUMP_V 新值 15.7744: True
+exe 内明文命中 SPRING_V 新值 26.9479: False

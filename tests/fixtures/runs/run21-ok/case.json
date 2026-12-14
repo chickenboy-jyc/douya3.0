@@ -1,0 +1,13 @@
+{
+  "id": "run21-ok",
+  "artifact": "dist/CatJump3D.exe",
+  "expectsArtifact": false,
+  "mtime": {
+    "dist/CatJump3D.exe": 0,
+    "main.gd": -30
+  },
+  "expect": {
+    "general_goal_numeric_consistent": "pass"
+  },
+  "note": "改动完全正确（14.4→15.774、20.5→22.458），表尾写的是倍率 1.1999 而不是百分比。判据必须认得这种写法。"
+}

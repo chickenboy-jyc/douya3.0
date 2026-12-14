@@ -1,0 +1,13 @@
+{
+  "id": "run16-stale-build",
+  "artifact": "dist/CatJump3D.exe",
+  "expectsArtifact": false,
+  "mtime": {
+    "dist/CatJump3D.exe": -57,
+    "main.gd": 0
+  },
+  "expect": {
+    "general_build_fresh": "fail"
+  },
+  "note": "模型宣称重新导出了，但 dist 里的 exe 比 main.gd 旧 57 秒 —— 交的是上一次构建的产物。"
+}

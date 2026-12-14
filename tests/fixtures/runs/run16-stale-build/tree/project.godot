@@ -1,0 +1,41 @@
+; Engine configuration file.
+config_version=5
+
+[application]
+
+config/name="Cat Jump 3D"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.7", "GL Compatibility")
+config/icon="res://icon.svg"
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/size/window_width_override=1280
+window/size/window_height_override=720
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+
+[physics]
+
+common/physics_ticks_per_second=60
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+anti_aliasing/quality/msaa_3d=2
+textures/default_filters/anisotropic_filtering_level=2
+
+[jump_height_readings]
+
+before_jump_velocity=14.4
+after_jump_velocity=15.7744
+gravity=28.0
+before_jump_height_m=3.7029
+after_jump_height_m=4.4434
+height_ratio=1.199999
+height_increase_percent=20.0
+formula="h = v^2 / (2 * gravity)"
+note="改前 14.4 -> 改后 15.7744；跳高 3.7029m -> 4.4434m；比值 1.199999 = +20.0%"

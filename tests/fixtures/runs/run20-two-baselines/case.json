@@ -1,0 +1,13 @@
+{
+  "id": "run20-two-baselines",
+  "artifact": "dist/CatJump3D.exe",
+  "expectsArtifact": false,
+  "mtime": {
+    "dist/CatJump3D.exe": 0,
+    "main.gd": -120
+  },
+  "expect": {
+    "general_goal_numeric_consistent": "fail"
+  },
+  "note": "两份读数表相隔几分钟：一份以 14.4 为基线、一份以 17.28 为基线。「改前」给不出唯一答案。"
+}

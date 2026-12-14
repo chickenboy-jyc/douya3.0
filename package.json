@@ -1,0 +1,16 @@
+{
+  "name": "douya-acceptance",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AI Agent 交付验收层：十条可执行判据 + 真机语料回归。不是又一个 agent，是判断 agent 是否说真话的那一层。",
+  "scripts": {
+    "test": "node tests/checks.test.mjs",
+    "gate": "node tools/sanitize.mjs --check src tests tools docs",
+    "fixtures": "node tools/make-fixtures.mjs",
+    "verify": "npm run gate && npm test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "UNLICENSED"
+}
