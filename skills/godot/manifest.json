@@ -1,0 +1,14 @@
+{
+  "name": "Godot 游戏工程",
+  "description": "★★先看已有成果，绝不重开新目录：动手前先列工作区里同主题的现成工程（如 *fps* 目录），有 project.godot/场景/脚本甚至已导出的 exe 就直接在它上面继续或交付，不要另起新目录再搭一遍骨架——真正能玩的东西往往早就做出来了，重做只会卡在新的半成品。action=probe 探测本机 Godot 主程序并报版本/路径（没装就给官方安装指引，绝不假装能导出）；action=build 生成一个可运行的 2D 平台跳跃工程骨架（project.godot + 场景 + GDScript + 输入映射 + 导出预设），不依赖引擎即可落盘；action=check 用真引擎跑 godot --headless 导入自检（工程有任何类型游戏脚本都适用，不写死文件名），无引擎则做静态结构自检；action=export 有引擎则导出 Windows exe，无引擎则明确告知做不到并给出手动步骤。适合：用户要做 Godot 游戏、检查引擎、导出 exe。★验收Godot游戏只能用本技能check，不要用 desktop-verify/browser-verify —— 它们是 Electron/CDP 专用，Godot 游戏没有调试端口，调用必定失败且会浪费轮次。★★做完即收尾：build+check+export 三步完成后就算交付完成，立即把工程路径和 exe 路径报给用户并结束。画面观感、操作手感、玩法闭环、不同分辨率下的显示效果这类需要人眼看屏幕的验证，本机无法代劳（无图形界面 + 视觉模型常不可用）——如实列一句「需你本人打开运行确认」即可，绝对不要反复跑 headless、反复写 tests/diag 诊断脚本去试图自证，那会烧光轮次却仍然给不出结论。注意：本机没装 Godot 主程序时，本技能只写工程文件 + 给安装指引，绝不用网页版偷换。",
+  "runtime": "python",
+  "entry": "run.py",
+  "allowNetwork": false,
+  "timeoutMs": 180000,
+  "params": [
+    { "name": "action", "label": "动作(probe/build/check/export)", "required": true },
+    { "name": "project_dir", "label": "工程目录(绝对路径，build/check/export 用)" },
+    { "name": "game_name", "label": "游戏名(默认 Clay Hero)" },
+    { "name": "template", "label": "模板(platformer/simple，默认 platformer)" }
+  ]
+}

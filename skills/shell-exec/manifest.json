@@ -1,0 +1,10 @@
+{
+  "name": "执行命令",
+  "description": "在工作区目录下执行系统命令（如 node/python/git/npm 等）。结果会直接返回，不需要也不要用分页器（more/less）—— 在无人值守环境里分页器会一直卡住等按键，工具会直接拒绝这类命令。**不要在前台运行「会一直跑下去」的程序**（游戏窗口 / 服务 / 监听器 / 等输入的程序）：它们不会自己退出，只会把调用拖到超时。要启动这类程序就用 `start \"\" 程序.exe` 或 PowerShell 的 Start-Process（立刻返回），再用 tasklist / Get-Process 查进程名和窗口标题确认它真的起来了，最后 taskkill 结束。输出很长时不返回全文，而是把完整内容存到工作区 .exec-logs/ 下并告诉你路径，用「读文件」读它即可（可 offset/limit 分段）。装依赖/构建类长命令可调大 timeout_ms。",
+  "type": "system",
+  "timeoutMs": 600000,
+  "params": [
+    { "name": "command", "label": "要执行的命令", "hint": "例如 npm install 或 node build.js；在工作区目录下执行", "default": "", "required": true },
+    { "name": "timeout_ms", "label": "超时毫秒数（默认 300000，上限 600000；装依赖/构建可调大）", "default": "" }
+  ]
+}

@@ -102,9 +102,11 @@ function main() {
   const get = (k) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : null; };
 
   if (argv.includes('--check')) {
-    // 允许列多个目标：`--check src tests docs tools`。
-    // 为什么要能挑目录：`patches/` 是历史审计档案，它的字节被 MANIFEST.json 的 sha256 锁着
-    // （改了就和本机生效文件对不上、verify-installed 立刻报漂移），所以它不进这道门禁。
+    // 允许列多个目标：`--check src dist skills tests tools docs`。
+    // 为什么 dist/ 也要扫：它是构建产物，但**打包时可能把 key 内联进去**
+    // （前端代码里读 env 的值会被替换成字面量，这是构建工具的常规行为）。
+    // 只扫"手写的 src"会漏掉这一类泄漏。
+    // 不扫的是 node_modules（第三方代码，不归本项目负责，且噪音会淹掉真命中）。
     const rest = argv.slice(argv.indexOf('--check') + 1).filter((x) => !x.startsWith('--'));
     const targets = rest.length ? rest : ['.'];
     let bad = 0, scanned = 0;

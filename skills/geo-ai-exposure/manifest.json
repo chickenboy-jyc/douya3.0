@@ -1,0 +1,12 @@
+{
+  "name": "AI 曝光对比",
+  "description": "在豆芽AI 工作台（mmmclaw.com）做 AI 曝光对比：run=拿「我方公司 vs 竞品」在 AI 搜索里的提及次数/情感/典型话术 + 自媒体数据对比；reports=查历史对比报告。",
+  "type": "js",
+  "timeoutMs": 240000,
+  "params": [
+    { "key": "action", "label": "操作：run=发起对比(默认) / reports=查报告列表", "default": "run" },
+    { "key": "company_id", "label": "公司ID（必填）", "default": "", "required": true },
+    { "key": "competitor_names", "label": "竞品名(JSON数组)", "default": "[]" },
+    { "key": "ai_platforms", "label": "AI平台(JSON数组，如 deepseek/kimi/wenxin)", "default": "[]" }
+  ]
+}

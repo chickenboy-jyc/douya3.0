@@ -1,0 +1,13 @@
+{
+  "name": "联网搜索",
+  "description": "联网搜索关键词，或抓取指定网页正文。搜索时优先走主进程真实检索（Tavily/博查，带摘要、日期、来源），失败才回退网页搜索；返回标题+摘要+链接。用法：查资料/写文档方案/做网页/查实时信息前，先用 query 搜 2~3 组不同关键词（如「2025 年口腔耗材市场规模」「口腔耗材 集采 政策」），需要深读时再用 url 抓原文；回答里要标来源和日期，搜不到就如实说。",
+  "type": "js",
+  "allowNetwork": true,
+  "timeoutMs": 120000,
+  "params": [
+    { "key": "query", "label": "搜索关键词", "default": "" },
+    { "key": "url", "label": "网页地址（抓正文时传）", "default": "" },
+    { "key": "freshness", "label": "时效过滤（可选：day/week/month/year）", "default": "" },
+    { "key": "count", "label": "结果条数（可选，默认 8，最大 12）", "default": "" }
+  ]
+}

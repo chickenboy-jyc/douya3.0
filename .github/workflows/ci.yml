@@ -1,11 +1,16 @@
 name: checks
 
-# 这个 CI 只干两件事，但两件都是"真跑"：
-#   ① 脱敏门禁：扫到口令/内网 IP/手机号就红（保护的不只是这个仓库，还有被它连着的生产机）
-#   ② 判据回归：用 6 个真机用例断言十条判据的判决，该 FAIL 的必须 FAIL、该 PASS 的必须 PASS
+# 三道门禁，都是"真跑"，没有一道是比对文档里的数字：
+#   ① 脱敏：扫到口令 / 内网 IP / 手机号 / sk- key 就红
+#      —— 保护的不只是这个仓库，还有被它连着的生产机
+#   ② 语法：node --check 全量 156 个文件
+#      —— 一眼能过的检查，但能在 PR 阶段挡住"少个括号"这类让应用起不来的改动
+#   ③ 判据回归：6 个真机用例断言十条判据，该 FAIL 必须 FAIL、该 PASS 必须 PASS
 #
-# 刻意不做的事：不比对本仓库文档里写的数字。文档数字自洽只能证明"作者前后一致"，
-# 证明不了"代码是对的" —— 这两件事差得远。
+# 刻意不做的事：不比对文档里写的数字。文档自洽只能证明"作者前后一致"，
+# 证明不了"代码是对的"——这两件事差得远。
+#
+# 也不需要 Electron：判据层是纯函数，只 require fs/path。这是设计结果，不是巧合。
 
 on:
   push:
@@ -21,9 +26,17 @@ jobs:
         with:
           node-version: '20'
 
-      # 零依赖：不需要 npm install。判据层只 require fs/path，这是设计结果不是巧合。
+      # 先验依赖可还原：--ignore-scripts 跳过 electron 二进制下载（省 100 MB 与几分钟），
+      # 但仍会校验 package.json 与 package-lock.json 是否一致。
+      # 少了这一步，"别人 clone 后 npm install 会不会失败"永远是句空话。
+      - name: 依赖可还原
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
       - name: 脱敏门禁
-        run: npm run gate
+        run: npm run gate:sanitize
+
+      - name: 语法门禁
+        run: npm run gate:syntax
 
       - name: 判据回归（真机语料）
         run: npm test

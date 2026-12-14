@@ -1,16 +1,31 @@
 {
-  "name": "douya-acceptance",
-  "version": "1.0.0",
+  "name": "douya-claw",
+  "version": "0.21.67",
   "private": true,
-  "description": "AI Agent 交付验收层：十条可执行判据 + 真机语料回归。不是又一个 agent，是判断 agent 是否说真话的那一层。",
+  "author": "Douya CLAW",
+  "description": "From-scratch Electron + React + Node agent desktop MVP: streaming chat, pluggable LLM backend, auto-update. Original code, not a copy of any proprietary product.",
+  "main": "src/main/main.js",
   "scripts": {
+    "start": "electron .",
+    "start:demo": "node scripts/start-demo.mjs",
     "test": "node tests/checks.test.mjs",
-    "gate": "node tools/sanitize.mjs --check src tests tools docs",
-    "fixtures": "node tools/make-fixtures.mjs",
-    "verify": "npm run gate && npm test"
+    "gate:sanitize": "node tools/sanitize.mjs --check src dist skills tests tools docs",
+    "gate:syntax": "node tools/syntax.mjs",
+    "gate:checks": "node gates/sse-error-contract.mjs",
+    "verify": "npm run gate:sanitize && npm run gate:syntax && npm run test"
   },
-  "engines": {
-    "node": ">=18"
+  "dependencies": {
+    "antd": "^5.22.0",
+    "electron-updater": "^6.8.3",
+    "highlight.js": "^11.10.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-markdown": "^9.0.1",
+    "rehype-highlight": "^7.0.0",
+    "remark-gfm": "^4.0.0",
+    "ws": "^8.21.3"
   },
-  "license": "UNLICENSED"
+  "devDependencies": {
+    "electron": "31.7.7"
+  }
 }

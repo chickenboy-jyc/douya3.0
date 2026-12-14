@@ -1,0 +1,14 @@
+{
+  "name": "启动 exe 读窗口",
+  "description": "真的把一个桌面 exe / 游戏 / 原生程序启动起来，等它的窗口出现，读出窗口标题、进程是否还在、可执行文件字节数，然后关掉它。用户说「启动它一次」「窗口标题是什么」「这个 exe 能不能打开」「真的能运行吗」时必须用它 —— 不要去解析 exe 里的包结构（pck/resource 二进制）来代替启动，那是另一件事，也证明不了窗口能起来。输出含一行 DOUYA_RUNTIME_ACCEPTANCE={...} 机器可读记录，读数全部来自操作系统，不是自述。",
+  "type": "system",
+  "runtime": "js",
+  "timeoutMs": 90000,
+  "params": [
+    { "name": "exePath", "label": "要启动的 exe 路径", "hint": "绝对路径或相对工作区，例如 catjump3d-godot/dist/CatJump3D.exe" },
+    { "name": "waitMs", "label": "等窗口出现的毫秒数(默认 20000)", "hint": "游戏/大程序冷启动慢，一般 15000~30000" },
+    { "name": "expectTitle", "label": "期望窗口标题包含的文字(可选)", "hint": "给了就比对，不含则判 fail；不给则只要求标题非空" },
+    { "name": "args", "label": "传给程序的参数(可选，空格分隔)" },
+    { "name": "keepOpen", "label": "读完是否留着不关(true/false，默认 false)" }
+  ]
+}

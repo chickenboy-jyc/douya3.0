@@ -1,0 +1,16 @@
+{
+  "name": "生成海报（竖版文字海报）",
+  "description": "把标题、副标题、要点、落款、电话排成一张**竖版海报**并保存到本机，返回产物**绝对路径**。适用：用户要「做一张海报 / 活动海报 / 招生海报 / 朋友圈图 / 带文字的宣传图」。输出是 1080×1440 的绿色系 SVG：标题大字 + 要点列表 + 公司落款 + 电话，排版干净；SVG 可直接用浏览器打开查看，也能用浏览器「打印 → 另存为 PDF」或截图得到图片。points 可传数组、JSON 数组字符串，或换行分隔的多行文本。★ 不需要联网、不消耗上游额度；这是**排版生成**，不是 AI 画图（要 AI 配图请用 image-generate）。",
+  "runtime": "js",
+  "entry": "run.js",
+  "allowNetwork": true,
+  "timeoutMs": 60000,
+  "params": [
+    { "name": "title", "label": "海报主标题（必填，建议 ≤20 字）", "required": true, "hint": "例：春季种植牙活动" },
+    { "name": "subtitle", "label": "副标题（可选，一到两句）", "hint": "例：三人成团，每人立减 500 元" },
+    { "name": "points", "label": "要点列表（可选：数组 / JSON 数组 / 换行分隔，最多 8 条）", "type": "textarea", "hint": "例：免费口腔检查\\n当天出方案\\n名额有限" },
+    { "name": "company", "label": "落款 / 公司名（可选）" },
+    { "name": "phone", "label": "联系电话（可选）", "hint": "例：400-800-1234" },
+    { "name": "theme", "label": "配色（可选：green 浅绿默认 / deep 深绿）" }
+  ]
+}

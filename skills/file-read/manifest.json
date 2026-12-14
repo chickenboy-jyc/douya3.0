@@ -1,0 +1,11 @@
+{
+  "name": "读文件",
+  "description": "读取文件内容。文本文件返回行数/字节数与正文；**图片文件（png/jpg/webp/gif/bmp/tiff）会真的看一眼**，返回尺寸和画面描述（主体是什么、主体是否完整有没有被裁切、背景是否透明、画面是否异常），可用来核对自己刚生成/抠好的图能不能交付。可传绝对路径直接读电脑任意位置的代码/配置/文档，也可传相对路径读工作区。**2000 行以内（且不超过 96KB）一次就给全文并带行号，不用分段读**；只有超过这个体量才给前 8000 字符，这时再传 offset（起始行，从 1 开始）和 limit（读多少行，默认 200、最多 800）接着读。读 Word/PDF/Excel/PPT 请用「读取文档」；只想读图片里的文字请用「图片文字识别」；只想要客观尺寸/透明通道/alpha 包围盒（主体是否贴边）读数请用「识别图片」。",
+  "type": "file",
+  "timeoutMs": 150000,
+  "params": [
+    { "name": "path", "label": "文件路径（绝对路径或相对工作区）", "hint": "例如 src/main.js、C:/project/README.md 或 C:/out/pet.png", "default": "", "required": true },
+    { "name": "offset", "label": "起始行（从 1 开始，可省略）", "hint": "要读大文件中间某段时用，例如 927。省略则从头读", "default": "", "required": false },
+    { "name": "limit", "label": "读多少行（可省略，默认 200）", "hint": "配合 offset 用，例如 200。最多 800 行", "default": "", "required": false }
+  ]
+}

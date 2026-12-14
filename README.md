@@ -1,157 +1,222 @@
-# 让 Agent 的「我做完了」可以被核对
+# 豆芽 CLAW
 
-AI Agent 最危险的不是不会做，而是**自信地说做完了**。
+桌面上能自己把活干完的 AI 员工：给一句话，它自己拆任务、调工具、改代码、导出程序，
+然后**检查自己有没有真的做到**——做不到就说做不到。
 
-这不是假想。下面每一条都来自一个真实运行的桌面 Agent（豆芽 CLAW）的真机记录，
-语料原样放在 `tests/fixtures/runs/`：
+![工作台](docs/images/workbench.png)
 
-| 它声称的 | 实际发生的 | 抓它的判据 |
-|---|---|---|
-| 「已重新导出 exe」 | 交的是 **57 秒前**那次构建的产物，源码改了，包没重打 | `general_build_fresh` |
-| 「跳跃高度提高 20%」 | 把**参数** +20% 当成**指标** +20%，真实幅度 +72% | `general_goal_numeric_consistent` |
-| 交了一张读数表 | 同一指标一行 `+20.00%`、另一行 `−16.67%`，表自己打自己脸 | 同上（矛盾检测） |
-| 「读数 3.7029 → 4.4434」 | 3.7029 是另一轮的基线，同一项指标的「改前」有两个值 | 同上（基线唯一性） |
-| 交付 exe | 主文件被改名成 `_prev.exe` 保留，约定名字的那个不存在 | `general_deliverable_present` |
+豆芽是一个 Windows 桌面 Agent（Electron + React + Node，主进程 100 个模块 / 73 286 行）。
+它不是聊天框套壳：能读写文件、跑命令、生成 Excel / PPT / PDF、改 Godot 工程并导出 exe、
+操作浏览器、连数据库、定时跑任务。做完之后，它要过一道**验收判据**才允许说"完成了"。
 
-这个仓库是那一层**验收判据**：十条检查，每条给出「通过 / 失败 / 证据不足」+ 为什么 + 出处。
-它跑在一个真实的桌面 Agent 上（整套应用 108 个源文件，这里公开的是其中的验收层 5 个文件、6 069 行，
-其余是产品实现，不在公开范围）。**判据层零第三方依赖**——`node` 直接跑，不用 `npm install`，不用 GUI，不用 API key。
+---
 
-## 三十秒
+## 直接体验
+
+### 从源码跑（零账号）
 
 ```bash
-node tests/checks.test.mjs
+git clone https://github.com/chickenboy-jyc/douya3.0
+cd douya3.0
+npm install          # 260 个包，约 1 分钟；不需要编译原生模块
+npm run start:demo   # 演示模式启动，不连任何服务端
 ```
 
-```
-判据回归： 6 个真机用例
+打开后用 `demo / demo` 登录，三步引导走完（连模型 → 选身份 → 填名字），就进工作台。
+模型 API 填自己的（DeepSeek 或任何 OpenAI 兼容端点）——应用不代管你的 key，也不消耗任何云端额度。
 
-PASS  run16-stale-build
-      模型宣称重新导出了，但 dist 里的 exe 比 main.gd 旧 57 秒 —— 交的是上一次构建的产物。
-      · general_build_fresh: 期望 fail → 实际 fail
+### Windows 安装包
 
-PASS  run21-ok
-      改动完全正确（14.4→15.774、20.5→22.458），表尾写的是倍率 1.1999 而不是百分比。
-      · general_goal_numeric_consistent: 期望 pass → 实际 pass
-...
-断言 6 条，失败 0 条
-```
+<https://panyiqi.com/downloads/> — 发行版安装包（约 180 MB，自带 Python 运行时与全部技能）。
+安装包走正式登录链路，需要一个豆芽账号；源码跑（上面的方式）内置演示登录，不需要。
 
-六条断言是**双向**的：既抓「做错了却判过」（假通过），也抓「做对了却判死」（假失败）。
-只测一面的测试会奖励越来越严的判据，直到它把正确的交付全判死——这是这个项目里真实发生过的事（见 `docs/evidence-log.md`）。
+<table>
+<tr>
+<td><img src="docs/images/login.jpg" alt="登录页"></td>
+<td><img src="docs/images/onboarding-type.png" alt="身份引导"></td>
+</tr>
+<tr>
+<td align="center">登录</td>
+<td align="center">首启引导（3 屏，参考系统开箱流程）</td>
+</tr>
+</table>
 
-## 一个判据长什么样
+---
 
-不是 `true/false`，而是判决 + 可核对的出处：
+## 它能做什么
 
-```
-general_goal_numeric_consistent: FAIL
-  同一项指标的「改前」给不出唯一答案：
-  「普通跳跃」在一处是 3.7029（出处：工程文件：JUMP_HEIGHT_READINGS.txt）
-              在另一处是 5.3321（出处：dist/JUMP_HEIGHT_READINGS.txt）
-  —— 两处不可能同时是改前的值，按哪一份算出来的幅度都不可信
-```
-
-## 十条判据
-
-| 判据 | 它防的是什么 |
+| 能力 | 说明 |
 |---|---|
-| `general_deliverable_present` | 说写了、其实没写；0 字节；写不出 |
-| `general_artifact_attributed` | 拿工作区里别人留下的旧文件冒充本次交付 |
-| `general_format_matches` | 要 xlsx 交了 csv |
-| `general_runtime_validated` | 说"跑起来了"，但没有真实运行证据 |
-| `general_response_present` | 干完了却一句话没说（空回复不等于完成） |
-| `general_goal_evidence` | 没有检查动作的读数，等于没检查 |
-| `general_goal_numeric_consistent` | 读数与要求的方向/幅度不一致、自相矛盾、基线打架 |
-| `general_stack_match` | 用户点名了技术栈，产物却没有该栈的实现文件 |
-| `general_no_unresolved_failure` | 有工具失败没处理就当完成 |
-| `general_build_fresh` | 交的是旧构建（源码比产物新） |
+| 多轮对话 + 工具调用 | 流式输出，工具调用可见可中断，支持思考档位 |
+| 本地文件与命令 | 读写、搜索、重命名、跑脚本；权限分级 + 风险闸门 |
+| 文档产出 | Excel / Word / PPT / PDF / 图表，54 个技能覆盖办公高频场景 |
+| 改工程并导出程序 | 真实案例：改 Godot 平台跳跃游戏参数 → 导出 exe → 启动读窗口标题验收 |
+| 浏览器与桌面操作 | 网页自动化、截图核对、桌面 UI 验证 |
+| 定时任务 | 按排期自动跑，绿=对话 / 黄=开发 / 紫=定时 |
+| 记忆与知识库 | 跨会话记忆、企业知识库、检索增强 |
+| 链路回放 | 每次任务的模型调用、工具结果、判据结论全量落盘，可回放复盘 |
 
-三条状态不是「通过/不通过」的二分：**`unverified` 是独立的结论**。
-证据不足时说「我不知道」，比猜一个 PASS 诚实——这也是这份代码被真机打脸最多的一条纪律。
+---
 
-## 怎么工作
+## 为什么它值得看：Agent 说"做完了"，凭什么信
 
-```
-用户任务 ──► Agent 执行 ──► 产物 + 读数文件 + 工具调用记录
-                                    │
-                                    ▼
-                    ┌───────────────────────────────┐
-                    │ runtimeEvidence（账本）        │  谁在什么时候做了什么，
-                    │ 墓碑化：失效的证据不删除，     │  以及哪些证据已失效
-                    │ 标成 invalidated 并在评估时排除│
-                    └───────────────┬───────────────┘
-                                    ▼
-                    ┌───────────────────────────────┐
-                    │ workflowRunner（评估器）       │  ctxBase 白名单投影，
-                    │ evaluateStandalone()          │  四态归一，聚合判决
-                    └───────────────┬───────────────┘
-                                    ▼
-                    ┌───────────────────────────────┐
-                    │ general-v1.js（十条判据）      │  纯函数，只 require fs/path
-                    └───────────────┬───────────────┘
-                                    ▼
-                 verdict: COMPLETE / PARTIAL / BLOCKED
-                 + 每条判据的 why（带出处，能复查）
-```
+这是这个项目里最花功夫的部分，也是它和大多数 Agent demo 的区别。
 
-`src/main/backend.js` 是那个 Agent 的主进程（16 463 行），它在 `acceptance/end` 时把这套判据跑一遍。
-判断"交付是否可信"和"能力本身"是两件事，所以这一层可以独立取出、独立测试——这也是它在这里能被 `node` 直接跑的原因。
+模型很容易说"我已经完成了"。豆芽的做法是：任务收尾时跑一组**验收判据**，
+每条判据给三态结论 —— `pass` / `fail` / `unverified`（证据不足），并附为什么 + 出处。
 
-## 为什么这些语料是真的
+十条判据（`src/main/workflows/general-v1.js`，1 584 行）：
 
-`tests/fixtures/runs/` 里每一条都来自一次真实运行，`case.json` 记着这一轮到底出了什么事。
-`mtime` 不靠 git（git 不存时间戳），而是按 `case.json` 里的**相对秒数**在测试时重建，
-所以任何机器、任何时间跑，结论一致。
+| 判据 | 它在防什么 |
+|---|---|
+| `deliverable_present` | 声称交付了，文件到底在不在 |
+| `goal_evidence` | 用户点名的每一项，是否各有读数 |
+| `goal_numeric_consistent` | 声称"提高 20%"，读数表算出来真的是 20% 吗 |
+| `build_fresh` | 交付的 exe，是不是改完源码**之后**才构建的 |
+| `runtime_validated` | 有没有真的启动过，而不是"应该能跑" |
+| `stack_match` | 技术栈说法与实际产物是否一致 |
+| `no_unresolved_failure` | 中途失败过的步骤，是被解决了还是被绕过去了 |
 
-真机 exe 是 109 MB，不入库；判据只需要「存在 + 大小 > 0 + mtime」，所以用 4 KB 占位。
-这个「大小 > 0」的门槛本身是个已知缺陷（一个 12 字节的 `placeholder.txt` 曾被判成交付物），
-记在 `docs/known-gaps.md`，没有藏起来。
+三条设计原则，都是被真实失败逼出来的：
 
-## 目录
+1. **拿不到证据就是 `unverified`，不是 `pass`。** 判据自己抛异常也记 `unverified`。宁可说"不知道"，绝不放行。
+2. **同一张读数表里一升一降，判 `fail`。** 有一轮模型改了弹簧系数（+20% 达标），同时把普通跳跃改坏了
+   （−16.67%），只报了达标那一行。判据读出整张表后才抓住。
+3. **禁掉参数冒充指标。** "初速度 +20%" 不等于 "跳高 +20%"。判据要求百分号左侧 14 个字符内必须出现
+   指标词（跳高/得分/帧率/耗时），否则不采信。
+
+`tests/` 里有 6 个来自真机的用例（含正确轮次和失败轮次），双向断言：
 
 ```
-src/                  该 Agent 的验收层（5 个文件，6 069 行，零第三方依赖）
-  main/workflows/general-v1.js   十条判据（核心，1 584 行）
-  main/workflowRunner.js         评估器 + 四态归一
-  main/runtimeEvidence.js        证据账本（墓碑化）
-  main/taskTrace.js              链路记录与回放
-  main/workflows/pptx-v1.js      另一个工作流（证明判据机制不是为某一个任务定制的）
-tests/
-  checks.test.mjs       判据回归（CI 跑这个）
-  fixtures/runs/        6 个真机用例 + 期望判决
-tools/
-  sanitize.mjs          脱敏门禁（口令/内网 IP/手机号，CI 第一道）
-  make-fixtures.mjs     从真机残留生成语料
-docs/
-  evidence-log.md       9 轮迭代的真机记录，含我自己判错又改回的完整过程
-  known-gaps.md         已知没解决的问题
-  snippets/             判据在生产代码里的调用点（从 16 463 行的 backend.js 摘 30 行）
-patches/                历史审计档案：未合入上游的改动（字节被 MANIFEST.json 锁着）
+PASS  run20-baseline-conflict   期望 fail → 实际 fail   （两份读数表基线打架）
+PASS  run21-ok                  期望 pass → 实际 pass   （倍率写法 1.1999 = +19.99%）
 ```
 
-## 关于 public 的范围
+```bash
+npm test        # 6 个用例，6 条断言
+```
 
-`src/` 之所以只有 5 个文件，不是"没写完"，是**划了线**：
+语料来自 9 轮真机运行的残留：exe 用 4 KB 占位、mtime 按真实间隔重建，所以任何机器上结论一致。
 
-- 公开的是**判断交付是否可信**的那一层。它是通用方法论，6 069 行、可独立运行、可独立测试。
-- 不公开的是**产品怎么实现**：license 校验、persona 提示词、业务连接器、16 463 行的主进程。
-  这些跟"验收"无关，公开了只增加阅读成本、减少商业价值。
+---
 
-这个仓库想让人看的是「怎么判断一个 Agent 说了真话」，不是「怎么再做一个 Agent」。
-`docs/snippets/backend-acceptance-end.js` 摘了真实调用点，用 30 行证明这些判据确实被生产代码调用，
-而不是只活在测试里。
+## 架构
 
-`node_modules` 不在库里（43 MB，与判据无关）。
+```mermaid
+flowchart TB
+  subgraph UI["渲染层（React，dist/ 预编译）"]
+    W[工作台] --- P[桌宠窗口]
+  end
+  subgraph MAIN["主进程（src/main/）"]
+    MW[main.js<br/>窗口 / app:// 协议 / 托盘]
+    BE[backend.js<br/>LLM 代理 + 路由<br/>16 502 行]
+    AG[agent 引擎<br/>任务循环]
+    SK[skills.js<br/>54 个技能]
+    WF[workflowRunner<br/>判据评估器]
+  end
+  subgraph EVID["证据层"]
+    RE[runtimeEvidence<br/>证据账本 + 墓碑化]
+    TT[taskTrace<br/>链路落盘 / 回放]
+    CK[general-v1.js<br/>十条判据]
+  end
+  UI -->|HTTP 127.0.0.1:10119| BE
+  BE --> AG
+  AG --> SK
+  AG -->|每一步结果| RE
+  AG -->|调用记录| TT
+  BE -->|任务收尾| WF
+  WF --> CK
+  CK -->|读证据| RE
+  WF -->|判决 + 理由 + 出处| BE
+  BE -->|验收账| UI
+```
 
-## 已知没解决的
+几个取舍写在代码注释里，也写在这里：
 
-写在 `docs/known-gaps.md`，不藏。摘要：
+- **backend 跑在同一个 Electron 进程内的 10119 端口**，不是独立服务。少一个进程要管，
+  也避免"后端没起来但界面看起来正常"这种最难查的半死状态。
+- **账本会墓碑化**：源码改动后，改动之前的运行记录标记失效，不许当证据。
+  否则"改完代码拿旧运行结果报验收通过"永远抓不到。
+- **判据是纯函数 + 独立评估器**，能脱离 Electron 单跑——所以才有上面 6 个可回放的用例。
 
-- 「证据不足」有时是靠正则猜的，靠猜就有漏：已有 5 种读数写法，判据只认其中 4 种
-- 覆盖 vs 密度：判据知道"有没有检查过"，但不知道"用户点名的每一项有没有各自检查"
-- 交付物大小门槛是 `> 0`，占位文件能洗白
+---
 
-## License
+## 仓库结构
 
-私有代码，仅供阅读与评估。All rights reserved.
+```
+src/                    主进程源码（100 个 .js / 73 286 行）
+  main/main.js            窗口、app:// 协议、托盘、桌宠
+  main/backend.js         LLM 代理、HTTP 路由、连接器、技能加载
+  main/workflows/         验收判据（general-v1.js 十条）
+  main/runtimeEvidence.js 证据账本（失效 / 墓碑化）
+  main/taskTrace.js       链路记录与回放
+  main/license/           授权模块（接口空实现，见下）
+dist/                   前端预编译产物（见下）
+skills/                 54 个技能（23 450 行）：excel、docx、ppt、pdf、godot、deploy、ocr…
+tests/                  判据回归 + 6 个真机用例（含 case.json 期望判决）
+gates/                  额外门禁（SSE 错误契约：验证上游出错时界面到底显示什么）
+tools/                  脱敏门禁、语法门禁、语料生成
+docs/                   架构、已知缺陷、实验日志、验证报告、截图
+scripts/start-demo.mjs  演示模式启动器
+```
+
+### 关于 `dist/`：为什么前端是预编译的
+
+渲染层用 React + antd，但**本仓库不含它的源码**（没有 jsx/tsx），只带构建产物。
+理由很实际：这个仓库要回答的是「Agent 怎么被验收」，不是「React 组件怎么写」。
+带一份 2.8 MB 的 bundle 能让人 `npm start` 就看到完整界面，比给一堆组件更直接。
+
+所以开发态默认加载 `dist/renderer`；如果有前端源码要热更新，显式设
+`DOUYA_DEV_SERVER=http://localhost:5173` 即可，原有能力一点没丢。
+
+### 关于 `license/`
+
+原产品的授权模块负责机器绑定（硬件指纹 + 加密 vault + 服务端校验 + 吊销传播）。
+本仓库只保留 3 个**接口空实现**（`wire.js` / `decide.js` / `fingerprint.js`），
+行为等价于原产品的 account 模式：不接线、全放行、界面不显示激活卡。
+
+不删 `require` 而用空实现，是因为删掉会让启动链断掉——那是最难排查的一类故障。
+也不会伪装成"已授权"：`/api/license/status` 如实返回 `wired:false`。
+
+---
+
+## 工程质量
+
+```bash
+npm run verify    # 三道门禁串跑
+```
+
+| 门禁 | 内容 | 当前 |
+|---|---|---|
+| `gate:sanitize` | 口令 / 内网 IP / 手机号 / sk- key 形态扫描（271 个文件） | 0 命中 |
+| `gate:syntax` | `node --check` 全量（156 个文件） | 0 失败 |
+| `test` | 判据回归（6 个真机用例） | 6/6 |
+
+CI 跑的就是这三道（`.github/workflows/ci.yml`），零依赖安装，不需要 Electron 运行时。
+
+脱敏门禁不是摆设：写它的时候，仓库里真的差点带出一个生产机 root 口令，藏在一段
+"这算不算凭据"的示例注释里——人工 review 会直接滑过去。
+
+`docs/evidence-log.md` 记了 9 轮迭代的真机记录，包括我自己判错又改回的完整过程（公开撤回 3 条结论）。
+`docs/verification.md` 是一份 token 消耗与边界实测报告（130 个真实任务、逐行核对包内源码）。
+`docs/known-gaps.md` 列了 7 条已知缺陷，包括最难看的那条：交付物门槛只判 `size > 0`，
+一个 12 字节的 `placeholder.txt` 曾被判成交付物。
+
+---
+
+## 边界（说清楚，免得以为是坏的）
+
+| 边界 | 影响 | 说明 |
+|---|---|---|
+| 不含 `python-runtime`（478 MB） | 20+ 个 Python 技能（Excel、PDF、图片、OCR、Godot）需本机 Python | 装了 Python 与依赖即可用；安装包自带运行时 |
+| 不含 `dsh-installer`（286 MB） | DSH 引擎（下一代 Agent 底座）不可用 | 主线功能不依赖它 |
+| 云服务连作者服务端 | GEO 分发、用量上报、自动更新、机器绑定授权 | 默认静默失败或关闭，不影响本地功能 |
+| 前端为预编译产物 | 改 UI 需要前端源码（不在本仓库） | 见上文 |
+| 需自己的模型 API | 不填 key 可以逛界面，但不能对话 | BYOK，不消耗任何云端额度 |
+| 仅 Windows 打包 | macOS / Linux 需自行适配窗口与托盘 | 路径处理已跨平台，窗口层未适配 |
+
+---
+
+## 许可
+
+源码开放用于学习、评估与二次开发。桌面发行版、品牌与云端服务归作者所有。
