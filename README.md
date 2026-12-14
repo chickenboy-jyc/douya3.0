@@ -201,7 +201,7 @@ npm run verify    # 三道门禁串跑
 |---|---|---|
 | `gate:sanitize` | 口令 / 内网 IP / 手机号 / sk- key 形态扫描（273 个文件，含 README 与 LICENSE） | 0 命中 |
 | `gate:syntax` | `node --check` 全量（156 个文件） | 0 失败 |
-| `test` | 判据回归（6 个真机用例） | 6/6 |
+| `test` | 判据回归（6 个真机用例 / 6 条断言） | 6/6 |
 
 CI 跑的就是这三道（`.github/workflows/ci.yml`），零依赖安装，不需要 Electron 运行时。
 
@@ -212,6 +212,35 @@ CI 跑的就是这三道（`.github/workflows/ci.yml`），零依赖安装，不
 `docs/verification.md` 是一份 token 消耗与边界实测报告（130 个真实任务、逐行核对包内源码）。
 `docs/known-gaps.md` 列了 7 条已知缺陷，包括最难看的那条：交付物门槛只判 `size > 0`，
 一个 12 字节的 `placeholder.txt` 曾被判成交付物。
+
+**"6/6" 的含义得说清楚**：六条断言各自通过，不等于十条判据都被验证过。实际覆盖是三条：
+
+| 判据 | 被断言的用例 |
+|---|---|
+| `general_build_fresh` | run16 |
+| `general_goal_numeric_consistent` | run17 / 20 / 21 / 22 |
+| `general_deliverable_present` | run19 |
+
+其余 **7 条零覆盖**。这话不用信我，变异测试可以自己验：
+
+```bash
+# ① 把 general_stack_match 的判断整个反过来
+#    src/main/workflows/general-v1.js:1185
+#    return { pass: r.pass === true, ... }   →   return { pass: r.pass !== true, ... }
+npm test        # 照样「断言 6 条，失败 0 条」「全部通过」
+
+# ② 把 general_build_fresh 的旧构建分支改判通过
+#    src/main/workflows/general-v1.js:1262 附近的 pass: false → pass: true
+npm test        # run16 立刻 FAIL，失败 1 条
+```
+
+①说明那七条没接线，②说明测试本身是有接线的（不是压根没跑）。补齐要七份真机语料，
+每份都得是真跑出来的错例子——编出来的语料等于自己出题自己答，所以缺口就摆在这儿。
+
+另外，`npm test` 每个用例后面都会打一行 `整体 verdict=PARTIAL`。这是**测试路径的必然结果**，
+不是判据给出的结论：测试只喂了 `goalText` 和产物路径，没有 `responseText`、没有 `toolFailures`
+⇒ `general_response_present` 每条都 fail、几条 must 项恒 `unverified` ⇒ 聚合必然 PARTIAL。
+要它变 COMPLETE，得把整套 backend 事实搬进测试，那就不再是"零依赖、几秒跑完"了。
 
 ---
 
