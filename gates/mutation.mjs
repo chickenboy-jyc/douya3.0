@@ -87,16 +87,80 @@ for (const c of checks) {
 }
 
 console.log('─'.repeat(96));
-if (crashed.length) {
-  console.error(`\n${crashed.length} 条判据的变异体跑崩了（这不算"抓到"，环境或变异体本身有问题）：`);
-  for (const x of crashed) console.error(`  ${x.id}: ${x.why}`);
+/**
+ * ★ 2026-12-14 新增第二类变异：**聚合结论**（verdict 怎么拼）。
+ *
+ * 为什么单开一类：上面这一轮只问"每条判据的结论有没有人守"。聚合是另一件事 ——
+ * 十条判据各自都对，最后拼成什么结论，此前**零守门员**。
+ * 实测（把聚合逐处改坏，跑全量语料）：6 处改坏、6 次全绿，一次都没响。
+ * 也就是说，那时把 `if (failedChecks.length || ...) verdict='PARTIAL'` 整行删掉，
+ * 系统会开始把"有检查判失败"的任务报成完成，而 CI 依然全绿。
+ *
+ * 为什么不复用上面那一轮：聚合不是 `requiredChecks` 里的一项，没法用
+ * `DOUYA_MUTATE=<checkId>` 注入。它走的是另一个钩子（`DOUYA_MUTATE_AGG`），
+ * 目标是 `tests/verdict.test.mjs`（专测聚合的文件）。
+ * 两者的招式是同一种：**只改导出对象上的属性**（判据改 `requiredChecks[i].run`，
+ * 聚合改 `aggregateVerdict`），因此都不需要改动源码、不会在仓库里留临时文件。
+ */
+const AGG_KINDS = [
+  'all-complete',      // 无论怎么判都 COMPLETE（把"什么都没验"洗成"验过了"）
+  'all-partial',       // 无论怎么判都 PARTIAL（把做好的事判成没做好）
+  'drop-failed',       // 不再看「有检查判失败」
+  'drop-unverified',   // 不再看「证据不足」
+  'drop-config',       // 不再看「配置错误」
+  'drop-missing',      // 不再看「缺阶段」
+  'all-skip-complete', // 「全不适用」判 COMPLETE
+  'drop-blocked',      // BLOCKED 优先级被拿掉（环境做不了被说成交付没做好）
+];
+console.log('');
+console.log(`聚合变异：${AGG_KINDS.length} 种改坏方式，每种都问一遍"有没有人发现"`);
+console.log('─'.repeat(96));
+
+const aggDead = [];
+const aggCrashed = [];
+for (const kind of AGG_KINDS) {
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'tests/verdict.test.mjs')], {
+    cwd: ROOT,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: Object.assign({}, process.env, { DOUYA_MUTATE_AGG: kind }),
+    encoding: 'utf8',
+    timeout: 120000,
+  });
+  const out = String(r.stdout || '');
+  const err = String(r.stderr || '');
+  if (r.error) {
+    aggCrashed.push({ id: kind, why: `子进程未能执行：${r.error.code || r.error.message}` });
+    console.log(`${pad(kind, 34)} ✗ 子进程没起来（${r.error.code || 'error'}）`);
+    continue;
+  }
+  const m = out.match(/聚合断言\s*(\d+)\s*条，失败\s*(\d+)\s*条/);
+  if (!m) {
+    aggCrashed.push({ id: kind, why: `没有断言汇总行（exit=${r.status}）${(err || out).slice(0, 120)}` });
+    console.log(`${pad(kind, 34)} ✗ 未产出断言汇总（跑崩了，不算抓到）`);
+    continue;
+  }
+  const failedCount = Number(m[2]);
+  if (failedCount > 0) {
+    console.log(`${pad(kind, 34)} · 接线正常（变异后 ${failedCount} 条断言变红）`);
+  } else {
+    aggDead.push(kind);
+    console.log(`${pad(kind, 34)} ★ 未接线（聚合改坏，测试仍然全绿）`);
+  }
+}
+
+console.log('─'.repeat(96));
+if (crashed.length || aggCrashed.length) {
+  console.error(`\n${crashed.length + aggCrashed.length} 个变异体跑崩了（这不算"抓到"，环境或变异体本身有问题）：`);
+  for (const x of crashed) console.error(`  [判据] ${x.id}: ${x.why}`);
+  for (const x of aggCrashed) console.error(`  [聚合] ${x.id}: ${x.why}`);
   process.exit(1);
 }
-if (dead.length) {
-  console.error(`\n${dead.length} 条判据未接线 —— 把结论整体反转，没有任何断言变红：`);
-  for (const id of dead) console.error(`  ${id}`);
-  console.error('\n这类判据在报告里照样有结论，但它不约束任何东西。要么补一条能守住它的语料，');
+if (dead.length || aggDead.length) {
+  console.error(`\n${dead.length + aggDead.length} 处改坏后没有任何断言变红：`);
+  for (const id of dead) console.error(`  [判据] ${id}`);
+  for (const id of aggDead) console.error(`  [聚合] ${id}`);
+  console.error('\n这类逻辑在报告里照样有结论，但它不约束任何东西。要么补一条能守住它的测试，');
   console.error('要么承认它不是判据。');
   process.exit(1);
 }
-console.log(`全部 ${checks.length} 条判据都接了线：任何一条被改坏，都有断言会红。`);
+console.log(`全部 ${checks.length} 条判据 + ${AGG_KINDS.length} 种聚合改坏方式都接了线：任何一个被改坏，都有断言会红。`);

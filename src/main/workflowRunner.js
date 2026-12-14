@@ -591,6 +591,70 @@ function normalizeCheckReturn(ret) {
 }
 
 /**
+ * 聚合结论（**纯函数，唯一实现**）。输入是已经归好类的五态结果与 blockedReason，
+ * 输出 `{ verdict, verdictReason }`。里面没有任何 backend 事实、没有 IO ——
+ * 这正是它能被单独打靶的原因。
+ *
+ * ★★★ 2026-12-14【为什么把它从 evaluate 里拎出来】
+ *   起因是作者一句话：「verdict 从来没被断言过，那这个问题呢」。
+ *   实测（手工变异，6 次，结果记在 tests/verdict.test.mjs 头注）：把下面四条规则的
+ *   **任何一条**改坏 —— ① 不看 fail ② 不看证据不足 ③ 不看配置错误
+ *   ④ 整个阻断分支置 false ⑤「全不适用」分支置 false ⑥ 去掉 BLOCKED ——
+ *   27 条断言**全部保持绿色**。换句话说：聚合逻辑此前零守门员，
+ *   唯一的 verdict 断言（syn41 全绿 ⇒ COMPLETE）只守住了最不容易错的那条路。
+ *   这比"只断言过 1 次"更糟：那 1 次守的是"什么都不改"。
+ *
+ *   提成纯函数不是为了整洁，是为了**可测**：它是 (五态计数 + blockedReason) → 结论
+ *   的纯映射，于是"聚合规则对不对"能脱离整条链路单独穷举，不必把 backend 搬进测试；
+ *   也让 gates/mutation.mjs 能像变异判据一样变异它。
+ *
+ * 规则（**顺序即语义，不许调换**）：
+ *   ① 有 must 项 fail / 证据不足 / 配置错误，或缺阶段 ⇒ PARTIAL（有东西没做成 / 没验成）
+ *   ② 否则，一条通过都没有 ⇒ PARTIAL。两种形态都堵：
+ *      · 全部不适用（声明了验收项，但没有一项真被执行过）—— "什么都没验"不许判完成；
+ *      · 一条结果都没有（连"不适用"都没有）—— 同样没人验过。
+ *      ★ 第二种在 `evaluate` 里不可达（空契约会先产出 acceptance_contract_checks 的
+ *        config-error），但仍然写在这里：让「COMPLETE ⟹ 至少一条真通过」成为**函数自身**
+ *        的不变量，而不是"靠调用方不漏"。这句话在 evaluateStandalone 的头注里已经说过一次，
+ *        说两遍不如让代码自己成立 —— 加这条时，纯函数的不变量测试当场抓到零项输入
+ *        会返回 COMPLETE（tests/verdict.test.mjs A2 组）。
+ *   ③ 否则 ⇒ COMPLETE
+ *   ④ 调用方显式给了 blockedReason ⇒ BLOCKED（外部能力缺失，优先级最高，覆盖 ①②③）
+ *
+ * ★ 为什么 ④ 放在最后而不是开头 early-return：`verdictReason` 是 ② 写下的说明，
+ *   即使结论被 BLOCKED 覆盖，"全部 N 项都不适用"这个事实仍要留在返回里
+ *   （报告里「被阻塞 + 为什么无一项适用」比只写「被阻塞」有用）。改成 early-return
+ *   会静默丢掉这段说明 —— 行为变了，而且这类"看起来等价"的改动最容易在没有断言时溜过去。
+ *
+ * @param {{failedChecks?:any[],unverifiedMust?:any[],configErrors?:any[],missingStages?:any[],
+ *          passed?:any[],skipped?:any[],blockedReason?:string}} state
+ * @returns {{verdict:string, verdictReason:string}}
+ */
+function aggregateVerdict(state) {
+  const s = state || {};
+  const n = (a) => (Array.isArray(a) ? a.length : 0);
+  const nFailed = n(s.failedChecks);
+  const nUnverifiedMust = n(s.unverifiedMust);
+  const nConfigErrors = n(s.configErrors);
+  const nMissingStages = n(s.missingStages);
+  const nPassed = n(s.passed);
+  const nSkipped = n(s.skipped);
+  let verdict = 'COMPLETE';
+  let verdictReason = '';
+  if (nFailed || nUnverifiedMust || nConfigErrors || nMissingStages) verdict = 'PARTIAL';
+  else if (!nPassed) {
+    verdict = 'PARTIAL';
+    verdictReason = nSkipped
+      ? '全部 ' + nSkipped + ' 个验收项都不适用于本次任务'
+        + '（没有任何一项真正被执行并给出通过结论）⇒ 没有任何适用于本次任务的验收项 ⇒ 无法判定完成'
+      : '没有任何验收结果（连"不适用"都没有）⇒ 没有任何一项被执行过 ⇒ 无法判定完成';
+  }
+  // BLOCKED 只留给「外部能力缺失导致根本做不了」，由调用方显式传入
+  if (s.blockedReason) verdict = 'BLOCKED';
+  return { verdict, verdictReason };
+}
+
+/**
  * 按**当前工作流契约**逐项验收。返回:
  *   { verdict:'COMPLETE'|'PARTIAL'|'BLOCKED', missingStages, failedChecks, unverifiedChecks,
  *     configErrors, limitations, waivedStages, blockedReason, results, contractExecutable }
@@ -818,23 +882,24 @@ function evaluate(run, cfg, ctx) {
   const passed = results.filter((x) => x.outcome === CHECK_OUTCOME.pass);
   const unverifiedMust = unverifiedChecks.filter((x) => x.severity === 'must');
   const limitations = results.filter((x) => x.limitation === true);
-  let verdict = 'COMPLETE';
-  let verdictReason = '';
   /**
-   * ★★ 第五态的关键聚合规则（2026-10-26，**不许简化**）：
-   *   "全部声明项都不适用"= 一条通过都没有，且没有任何失败 / 证据不足 / 配置错误 / 缺阶段。
-   *   这种情况**必须判 PARTIAL**：它意味着"本次任务没有一条验收标准真正被执行过"，
-   *   于是**无法判定完成**。判 COMPLETE 就是把"什么都没验"洗成"验过了" —— 老板明确禁止。
-   *   （注意顺序：阻断分支优先。`else if` 只在"没有任何阻断"时才生效。）
+   * ★ 聚合走**导出对象上的** `aggregateVerdict`（`module.exports.xxx`），而不是闭包里
+   *   直接调 `aggregateVerdict(...)`。这一层间接是刻意的：闭包内直调会把函数绑死，
+   *   测试/变异门禁替换导出属性就不再生效，届时"改坏聚合"只能靠改源码（CI 会留临时文件、
+   *   崩溃不清理）。写法与 checks.test.mjs 变异 `requiredChecks[i].run` 完全同源：
+   *   两者都只改**导出对象上的属性**。
    */
-  if (failedChecks.length || unverifiedMust.length || configErrors.length || missingStages.length) verdict = 'PARTIAL';
-  else if (!passed.length && skipped.length) {
-    verdict = 'PARTIAL';
-    verdictReason = '全部 ' + skipped.length + ' 个验收项都不适用于本次任务'
-      + '（没有任何一项真正被执行并给出通过结论）⇒ 没有任何适用于本次任务的验收项 ⇒ 无法判定完成';
-  }
-  // BLOCKED 只留给「外部能力缺失导致根本做不了」，由调用方显式传入
-  if (c.blockedReason) verdict = 'BLOCKED';
+  const agg = module.exports.aggregateVerdict({
+    failedChecks,
+    unverifiedMust,
+    configErrors,
+    missingStages,
+    passed,
+    skipped,
+    blockedReason: c.blockedReason,
+  });
+  const verdict = agg.verdict;
+  const verdictReason = agg.verdictReason;
 
   const waived = Array.isArray(runNow.waivedStages) ? runNow.waivedStages : [];
   /**
@@ -2112,6 +2177,8 @@ module.exports = {
   missingStagesOf,
   CHECK_OUTCOME,
   evaluate,
+  /** ★ 2026-12-14：聚合结论的纯函数（唯一实现，evaluate 通过本导出调用）。测试与变异门禁直接替换它。 */
+  aggregateVerdict,
   /** ★ 第三阶段：没有阶段机的通用任务（lifecycle:'none'）的验收入口（见其头注）。 */
   evaluateStandalone,
   summarize,

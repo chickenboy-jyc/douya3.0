@@ -166,28 +166,55 @@ run13 更离谱：把 `20%` 这个**要求**取成 `20 → 20` 的读数。
 
 ---
 
-## 10. 聚合结论只测了 COMPLETE 一条，PARTIAL / BLOCKED 从没被断言过
+## 10. 聚合结论：三个终态有守门员了，但"缺阶段 ⇒ PARTIAL"仍只在纯函数层验过
 
-**现状**：`syn41-all-green` 让十条判据全部 pass 或不适用，断言 `verdict === 'COMPLETE'`。
-这是 `verdict` 第一次被断言——在此之前 24 条断言全在测单条判据，
+**曾经的实测状态（2026-12-14）**：`syn41-all-green` 让十条判据全部 pass 或不适用，
+断言 `verdict === 'COMPLETE'`。这是 `verdict` 第一次被断言——在此之前 24 条断言全在测单条判据，
 **没有一条在测"十条单判据都对，结论会不会拼错"**。
 
-**代价**：另外两个终态没有语料：
+光看"只断言过 1 次"还不够狠。真正的问题是**那 1 次守的是最不容易错的一条路**。
+做了 6 次手工变异（把聚合逐处改坏、跑全量语料），实测：
 
-| 终态 | 现在的保证 |
+| 把聚合改坏成 | 改之前 | 改之后 |
+|---|---|---|
+| 不看 `failedChecks`（有检查判失败也不压结论） | 27 条断言全绿 | 红 7 条 |
+| 不看 `unverifiedMust`（证据不足不压结论） | 全绿 | 红 5 条 |
+| 不看 `configErrors`（契约坏了不压结论） | 全绿 | 红 10 条 |
+| 整个阻断分支置 `false` | 全绿 | 红 7 条 |
+| 「全不适用」判 `COMPLETE`（把"什么都没验"洗成"验过了"） | 全绿 | 红 6 条 |
+| 去掉 `blockedReason ⇒ BLOCKED`（环境做不了说成交付没做好） | 全绿 | 红 6 条 |
+
+六条路径，六次改坏，一次都没响。**聚合逻辑当时零守门员**——它的正确性靠"没人动过那段代码"，
+不靠"动过就会红"。
+
+**现在做了什么**（同一天补的）：
+
+| 层 | 内容 |
 |---|---|
-| `COMPLETE` | 一条语料断言（十条全 pass/不适用） |
-| `PARTIAL` | **零断言**。绝大多数用例的 verdict 是 PARTIAL，但那是测试路径的副作用（其余判据没喂事实），没人断言过它"该 PARTIAL 的时候 PARTIAL" |
-| `BLOCKED` | **零断言**。什么时候该进 BLOCKED、进 BLOCKED 需要什么条件，一条用例都没有 |
+| 纯函数 | `aggregateVerdict` 从 `evaluate` 里提出来并导出。零行为变化：27 个用例的完整结论（verdict + verdictReason + 每条判据 outcome + why）改前改后**逐字节一致**（只有临时路径与墙上时钟归一化） |
+| 规则打靶 | `tests/verdict.test.mjs` 30 条断言：四条规则、三个优先级、`verdictReason` 的保留/为空，加 3 组不变量（阻断项 15 种组合、`COMPLETE ⟺ 有通过` 16 种、`blockedReason` 单调性 32 种） |
+| 真实链路 | 9 条走 `evaluateStandalone` 的合成契约：空契约、未注册实现、实现抛错、返回无 `pass` 字段、声明格式但漏 `coversFormat`、单 pass、单 fail、单不适用 |
+| 语料端到端 | `syn44`（与 `syn41` 逐字相同，只把 `unresolved` 从 0 改成 1 ⇒ 必须从 COMPLETE 翻成 PARTIAL）、`syn45`（有一条 fail 同时有 `blockedReason` ⇒ 必须 BLOCKED，验优先级） |
+| 门禁 | `gates/mutation.mjs` 增加第二类变异：8 种聚合改坏方式（8/8 都红，每次 5–20 条）；`gates/check-coverage.mjs` 增加"三个终态各至少被断言 1 次"（把 syn45 的断言删掉实测 exit=1） |
+| 反向验证 | 源码级变异 8 种：聚合测试全红（2–7 条），**语料层全绿**——证明两层互补，语料层确实抓不到聚合 |
 
-**为什么难补**：PARTIAL 和 BLOCKED 的区别不只取决于判据结论，还取决于阶段机状态、
-missingStages、repairPolicy 这些 `evaluateStandalone` 刻意不投影的字段
-（通用任务没有阶段机）。所以它们得用 `evaluate()` 加一份带阶段的假 run 来测，
-不是加一份 case.json 就能解决的。
+顺带被不变量测试抓出一个真缺陷：`aggregateVerdict` 在**零项结果**时返回 COMPLETE
+（原实现 `else if (!passed.length && skipped.length)` 在 skipped 也为 0 时落空）。
+`evaluate` 里不可达（空契约会先产出 configError），但"没有结果 = 全部通过"这个默认值本身是错的，
+已改成 `else if (!nPassed)` 两种形态都堵。
 
-**修的方向**：给 `evaluate()` 写一个最小假 run 的用例，覆盖"有 stage 没做完 ⇒ PARTIAL"
-与"外部阻塞 ⇒ BLOCKED"。这件事没做，是当前判据测试最大的一个豁口——
-**最终结论的三个档位里，两个没有守门员。**
+**还没解决（这才是本条仍留在清单里的原因）**：
+
+1. **`missingStages` 分支只在纯函数层验过**。`evaluateStandalone` 恒返回 `missingStages: []`
+   （通用任务没有阶段机），而 PPT 工作流的 `evaluate()` 要一份带阶段的假 run 才能走到。
+   所以"缺阶段 ⇒ PARTIAL"在真实链路上**零覆盖**——纯函数证明"给它缺阶段它会压结论"，
+   证明不了"真实链路会把缺阶段传进去"。
+2. **`verdictReason` 只断言了三种形态**（"全部 N 项不适用"、"没有任何一项被执行过"、
+   BLOCKED 时保留说明）。因 fail / unverified / configError 落 PARTIAL 时 reason 恒为空串，
+   这一点没有断言——将来若有人给它编一句"未通过"的套话，测试不会红。
+3. 单条判据的**归类**（`results` → 五态数组的 `filter`）仍由语料层间接覆盖，
+   没有"把一条 configError 误归成 fail"的专门断言。归类错了不影响 verdict（都压 PARTIAL），
+   但会让报告把"没跑成"说成"做砸了"。
 
 ---
 
@@ -318,3 +345,28 @@ prompt 里现在写着：文件名用 `项目_内容_日期`、一个任务一�
   但那要先有真机数据，现在凭空设计等于猜。
 - 归档（一个任务一个文件夹）没有强制：`file-write` 不知道"当前任务名"，
   模型不建目录就直接平铺在工作区根目录。要强制得把任务名透传进技能层，改动面比这一轮大。
+
+---
+
+## 14. `best-effort` 这一档在三个地方有三种处理
+
+**现象**：严重级别 `best-effort` 的语义只写在注释里（"环境不具备时记 limitation，不单独否决"），
+但代码里它的待遇不一致：
+
+| 位置 | 处理 | 后果 |
+|---|---|---|
+| `mustProblems()`（自指检查用） | **过滤**，只看 `severity === 'must'` | best-effort 的问题不算问题 |
+| 聚合的 `unverifiedMust` | **过滤**，只看 `must` | best-effort 证据不足**不压**结论 |
+| 聚合的 `failedChecks` | **不过滤** | best-effort 判失败**也压** PARTIAL |
+
+于是同一份"best-effort 出了问题"，在自指检查眼里不算事，在聚合眼里算半件事
+（fail 算、unverified 不算）。`tests/verdict.test.mjs` 用两条表征断言把这个不对称钉住了
+（一条期望 COMPLETE、一条期望 PARTIAL），**但没有断定哪种才对**——
+这属于产品语义决定，不该由写测试的人顺手定型。
+
+**为什么现在不修**：`general-v1` 的 10 条判据全是 `must`；`pptx-v1` 只有 `rendered_pages_checked`
+一条是 `best-effort`，而它在"有渲染器却没渲染"时返回 `pass:false`——按注释那属于"该做没做"，
+压结论合理；按 severity 声明它又不该压。两种读法都说得通，缺的是一句明确的产品口径。
+
+**代价**：现在没有实际危害（现存用例没有一条走到分歧点）。一旦新增 best-effort 判据，
+分歧会立刻显形——而**那两条表征断言会指名道姓地红**，逼人先定口径再改代码。这是有意留的。

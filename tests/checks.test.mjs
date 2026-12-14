@@ -169,6 +169,14 @@ function runCase(dir) {
      */
     declaredFormat: derivedDeclaredFormat(id, goal, ex),
     expectsRuntime: ex.expectsRuntime === true,
+    /**
+     * ★ 2026-12-14：让语料能表达"这次是被外部条件阻塞"（verdict 的第三个终态）。
+     *   在 syn45 之前，27 个用例的 verdict 只出现过 COMPLETE 和 PARTIAL，
+     *   BLOCKED 一次都没有 —— 也就是说三个终态里有一个从来没被任何语料走到过。
+     *   空串语义与真实链路一致：没有阻塞就是 ''，不是 undefined（`if (c.blockedReason)` 两者等价，
+     *   但空串能让人一眼看出"这个字段被显式填过、值为空"，而不是"忘了填"）。
+     */
+    blockedReason: ex.blockedReason == null ? '' : String(ex.blockedReason),
   };
   const ev = wr.evaluateStandalone(gv, ctx);
 

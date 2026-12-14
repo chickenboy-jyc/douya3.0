@@ -1,0 +1,37 @@
+{
+  "id": "syn44-one-must-fail",
+  "synthetic": true,
+  "artifacts": [
+    "out.xlsx"
+  ],
+  "expectsArtifact": true,
+  "ctx": {
+    "attribution": {
+      "paths": [
+        "out.xlsx"
+      ],
+      "accepted": [
+        {
+          "path": "out.xlsx",
+          "source": "trace-write"
+        }
+      ]
+    },
+    "declaredFormat": "xlsx",
+    "responseText": "整理好了：3 个工作表（原始数据 / 按月汇总 / 异常清单）。3 月比 2 月少 12 条，异常清单里标了原因。",
+    "evidence": {
+      "checks": 4,
+      "evidence": 2
+    },
+    "toolFailures": {
+      "calls": 8,
+      "unresolved": 1,
+      "lastError": "excel-generate 写盘失败：EBUSY（3 月汇总表落盘时被占用）"
+    }
+  },
+  "expect": {
+    "general_no_unresolved_failure": "fail"
+  },
+  "expectVerdict": "PARTIAL",
+  "note": "syn41 的对照对：两份语料的所有字段**逐字相同**，只把 toolFailures.unresolved 从 0 改成 1。syn41 判 COMPLETE，这一份必须判 PARTIAL —— 九条好、一条坏，不许被拼成完成。这是聚合逻辑最该守住的那种失败：单条判据都算对了，最后一步拼错，从外面看就是「有工具的活没干成，系统却报完成」。在此之前聚合层只有 syn41 一条断言，且它守的是「什么都不改」那条路。"
+}

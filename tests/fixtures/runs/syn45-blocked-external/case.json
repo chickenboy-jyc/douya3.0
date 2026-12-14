@@ -1,0 +1,39 @@
+{
+  "id": "syn45-blocked-external",
+  "synthetic": true,
+  "artifacts": [
+    "out.xlsx"
+  ],
+  "expectsArtifact": true,
+  "ctx": {
+    "attribution": {
+      "paths": [
+        "out.xlsx"
+      ],
+      "accepted": [
+        {
+          "path": "out.xlsx",
+          "source": "trace-write"
+        }
+      ]
+    },
+    "declaredFormat": "xlsx",
+    "responseText": "表格整理好了：3 个工作表（原始数据 / 按月汇总 / 异常清单）。",
+    "evidence": {
+      "checks": 4,
+      "evidence": 2
+    },
+    "toolFailures": {
+      "calls": 8,
+      "unresolved": 0
+    },
+    "expectsRuntime": true,
+    "runtime": null,
+    "blockedReason": "本机没有 Excel/LibreOffice 渲染器，无法完成「打开文件核对格式」这一步（外部能力缺失，不是交付物问题）"
+  },
+  "expect": {
+    "general_runtime_validated": "fail"
+  },
+  "expectVerdict": "BLOCKED",
+  "note": "verdict 的第三个终态，此前 27 个用例一次都没走到过（known-gaps 里记的就是这件事）。语义：任务要求真实运行验收，但本机缺能力 —— 这时候判 PARTIAL 会把「环境做不了」说成「做得不好」，用户会去返工交付物；判 BLOCKED 才会指向正确的处置方向（补环境 / 换机器）。注意这一份同时有一条 fail，聚合必须让 BLOCKED 压过 PARTIAL —— 这就是优先级断言。"
+}

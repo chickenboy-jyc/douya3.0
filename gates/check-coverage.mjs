@@ -121,9 +121,47 @@ for (const c of checks) {
 }
 
 console.log('─'.repeat(96));
-if (!gaps.length) {
-  console.log(`全部 ${checks.length} 条判据都有正反两侧断言。`);
+/**
+ * ★ 2026-12-14 新增：**终态覆盖**。
+ *   上面那张表只量"每条判据被断言了几次"，量不到"聚合结论被断言了几次"。
+ *   而后者曾经是零：26 个用例全部只断单条判据，verdict 只有 syn41 一条断言。
+ *   于是补了 `expectVerdict`，并在这里把三个终态各自是否至少被走通一次钉住 ——
+ *   不钉的话，下次谁把 syn45 删了，"BLOCKED 从没被走过"这件事不会再有人知道。
+ *
+ *   ★ 为什么不把"verdict 断言数 ≥ N"当判据：那和 known-gaps 第 9 条批评的
+ *     "总数下限挡不住局部缺失"是同一个病。按**终态**逐项点名，缺哪个报哪个。
+ */
+const VERDICTS = ['COMPLETE', 'PARTIAL', 'BLOCKED'];
+const verdictStat = new Map(VERDICTS.map((v) => [v, []]));
+for (const name of fs.readdirSync(RUNS)) {
+  const specPath = path.join(RUNS, name, 'case.json');
+  if (!fs.existsSync(specPath)) continue;
+  let spec;
+  try { spec = JSON.parse(fs.readFileSync(specPath, 'utf8')); } catch { continue; }
+  const v = spec.expectVerdict;
+  if (!v) continue;
+  if (!verdictStat.has(v)) {
+    console.error(`case.json 的 expectVerdict 只能是 ${VERDICTS.join(' / ')}，实际是 "${v}"（${name}）`);
+    process.exit(1);
+  }
+  verdictStat.get(v).push(name);
+}
+console.log('终态覆盖（聚合结论被断言过几次）：');
+const verdictGaps = [];
+for (const v of VERDICTS) {
+  const names = verdictStat.get(v);
+  if (!names.length) verdictGaps.push(v);
+  console.log(`  ${pad(v, 10)} ${names.length ? '· ' + names.join(', ') : '★ 零断言 —— 这个终态从没被任何语料走过'}`);
+}
+
+console.log('─'.repeat(96));
+if (!gaps.length && !verdictGaps.length) {
+  console.log(`全部 ${checks.length} 条判据都有正反两侧断言；三个终态各至少被断言 1 次。`);
   process.exit(0);
+}
+if (verdictGaps.length) {
+  console.log(`终态缺口 ${verdictGaps.length} 个：${verdictGaps.join('、')}`);
+  console.log('  （补法：给一份会落到该终态的语料加 "expectVerdict": "<终态>"，别只加注释说明。）');
 }
 
 console.log(`缺口 ${gaps.length} 条：`);
@@ -138,6 +176,8 @@ console.log('    但必须在 case.json 里写 "synthetic": true，让报表把�
 console.log('  · 合成语料验的是代码路径，验不了真实分布。别把它说成"真机验证过"。');
 
 if (strict) {
-  console.error(`\n--strict：判据覆盖有缺口 ⇒ 不算通过。`);
+  // 两类缺口分别报：一句笼统的"覆盖有缺口"会让人只去补判据、漏掉终态。
+  if (gaps.length) console.error(`\n--strict：${gaps.length} 条判据缺正反某一侧 ⇒ 不算通过。`);
+  if (verdictGaps.length) console.error(`\n--strict：${verdictGaps.length} 个终态零断言 ⇒ 不算通过。`);
   process.exit(1);
 }
