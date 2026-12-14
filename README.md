@@ -45,6 +45,23 @@
 
 完整 diff 在 `diffs/`，可直接 `git apply --check` 审视，不用信我的文字。
 
+### 第四轮（12-14）· 参数变动不许冒充指标读数
+
+| 文件 | 改动 | 证据 |
+|---|---|---|
+| `src/main/workflows/general-v1.js` | 数值判据形态 B（`数字 连接符 数字 … 提高 N%`）取数前先看 `m.index` 左侧 14 字符内有没有指标词（`跳高/高度/最高点/距离/得分/帧率/耗时/height`…），没有就跳过；正则本体一字未改 | run12 第 1 轮真句「14.4 改为 15.7744，跳起高度从约 3.70 米提高到约 4.44 米，正好增加 20.0%」被取成 `14.4 → 15.7744 = +9.54%` 判 FAIL，而同一句里有正确读数 3.70 → 4.44；离线 `fixture/num_b41.js` 19 条用例，差异 5 条全在预期集合内 |
+
+顺带堵掉一个**假通过**：`初速度 14.4 改为 17.28` + `跳跃高度提高 20%` 在 M40 下判 PASS，
+实际高度 +44%（v 提高 20% ⇒ h 提高 44%）。M41 后落 UNVERIFIED。
+取舍：只改参数、不写指标读数的交付从 FAIL 降为 UNVERIFIED —— 读数不存在时，判据没有资格说"你算不通"。
+
+**同时撤回第八轮一条错误结论**：run10 的 marker 并没有成功。
+`task_mxivkso1_93ofvt` 的 `acceptance/end.verdict` 是 PARTIAL、`general_runtime_validated` 是 fail，
+全文 `DOUYA_RUNTIME_ACCEPTANCE` 出现 1 次且在 turn 38 的自述里（原话：「那一行**没落**」）。
+5 次真机的 marker 落地次数：run9=1、run10=1（都是"没打"的自述）、run12=25、run13=23、run14=0。
+⇒ 协议链路是通的（run12/13 各有 20+ 次真落地），但**执行率 5 次里 2 次**，仍靠模型自觉。
+详见 `CHANGELOG.md` 第九轮。
+
 ## 怎么用
 
 **前置**：Node.js + `npx --no-install asar` 可用；豆芽主程序**必须关闭**（否则 asar 被占用）。
@@ -69,7 +86,7 @@ node rollback.mjs <备份文件>
 ```
 文件                状态     期望             实际             位置
 backend            OK       8da5b0278fda3a5e 8da5b0278fda3a5e app.asar:src/main/backend.js
-general-v1         OK       353399cebfa76365 353399cebfa76365 app.asar:src/main/workflows/general-v1.js
+general-v1         OK       876681a4c5268a13 876681a4c5268a13 app.asar:src/main/workflows/general-v1.js
 skill-file-write   OK       fe6caae16af53c87 fe6caae16af53c87 .../resources/skills/file-write/run.js
 结论：10 个文件全部一致，本机 = GitHub 基准，无漂移。
 ```
