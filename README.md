@@ -124,7 +124,7 @@ tools/
   sanitize.mjs          脱敏门禁（口令/内网 IP/手机号，CI 第一道）
   make-fixtures.mjs     从真机残留生成语料
 docs/
-  evidence-log.md       17 轮真机记录，含我自己判错又改回的完整过程
+  evidence-log.md       9 轮迭代的真机记录，含我自己判错又改回的完整过程
   known-gaps.md         已知没解决的问题
   snippets/             判据在生产代码里的调用点（从 16 463 行的 backend.js 摘 30 行）
 patches/                历史审计档案：未合入上游的改动（字节被 MANIFEST.json 锁着）
