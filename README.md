@@ -1,5 +1,7 @@
 # 豆芽 CLAW
 
+[![checks](https://github.com/chickenboy-jyc/douya3.0/actions/workflows/ci.yml/badge.svg)](https://github.com/chickenboy-jyc/douya3.0/actions/workflows/ci.yml)
+
 桌面上能自己把活干完的 AI 员工：给一句话，它自己拆任务、调工具、改代码、导出程序，
 然后**检查自己有没有真的做到**——做不到就说做不到。
 
