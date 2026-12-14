@@ -82,6 +82,11 @@ const TEXT_EXT = new Set([
   '.yaml', '.cfg', '.ini', '.log', '.gd',
 ]);
 
+// 无扩展名的纯文本文件（LICENSE / NOTICE 这类）。按 basename 认，不看扩展名。
+// 为什么必须扫：根目录的 LICENSE、README 是最容易被贴进内网 IP 和口令的地方
+// ——文档写"部署到 x.x.x.x"比源码更容易手滑。
+const TEXT_NOEXT = new Set(['LICENSE', 'LICENCE', 'COPYING', 'NOTICE', 'AUTHORS']);
+
 function walk(dir, base = dir, out = []) {
   let ents = [];
   try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
@@ -123,7 +128,9 @@ function main() {
       // ★ 不扫本文件：规则表里必然写着要匹配的字面量（口令原文就是规则的 sample），
       //   扫自己等于让"规则的定义"被"规则"判死。这不是漏洞，是自指的必然结果。
       if (path.basename(abs) === 'sanitize.mjs') continue;
-      if (!TEXT_EXT.has(path.extname(rel).toLowerCase())) continue;
+      const ext = path.extname(rel).toLowerCase();
+      const noExt = ext === '' && TEXT_NOEXT.has(path.basename(rel).toUpperCase());
+      if (!TEXT_EXT.has(ext) && !noExt) continue;
       let t = '';
       try { t = fs.readFileSync(abs, 'utf8'); } catch { continue; }
       scanned++;

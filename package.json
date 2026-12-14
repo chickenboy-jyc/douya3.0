@@ -9,7 +9,7 @@
     "start": "electron .",
     "start:demo": "node scripts/start-demo.mjs",
     "test": "node tests/checks.test.mjs",
-    "gate:sanitize": "node tools/sanitize.mjs --check src dist skills tests tools docs",
+    "gate:sanitize": "node tools/sanitize.mjs --check src dist skills tests tools docs README.md LICENSE",
     "gate:syntax": "node tools/syntax.mjs",
     "gate:checks": "node gates/sse-error-contract.mjs",
     "verify": "npm run gate:sanitize && npm run gate:syntax && npm run test"
