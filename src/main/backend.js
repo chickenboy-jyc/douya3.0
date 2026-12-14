@@ -4787,7 +4787,21 @@ function discoverArtifactsForConcludeCore(o) {
     let names = [];
     try { names = fs.readdirSync(dir); } catch { return; }
     for (const n of names) {
-      if (n.charAt(0) === '.') continue;
+      /**
+       * ★ 2026-12-14【残渣不该当交付物】
+       * 
+       * 实测真实工作区：`_check.py` `_count2.html` `_count_report.html`
+       * `_diag/` `_dl/` `_audit/` 这些调试残渣，和交付物平铺在同一层；
+       * 还有一个名为 `-p` 的目录（`mkdir -p` 的参数被当成目录名了）。
+       * 原来只排除 `.` 开头 ⇒ 这些全都进候选集，
+       * 扩到 `.html` 就会被当成交付物报给用户。
+       * 
+       * ★ 只在**扫盘猜**这一级排除（这里是第③级 workspace-scan）：
+       * 模型**显式写过**的文件走 trace-write、已落账的走 run.artifacts，
+       * 不经过这里 ⇒ 用户真要一个 `_private.md` 也不会被误杀。
+       * 这条边界很重要：“不认残渣”不能演成“不认用户明确要的东”。
+       */
+      if (n.charAt(0) === '.' || n.charAt(0) === '_' || n.charAt(0) === '-') continue;
       const abs = path.join(dir, n);
       let st = null;
       try { st = fs.statSync(abs); } catch { continue; }
@@ -16449,6 +16463,9 @@ function startBackend(options = {}) {
 // getSkills/abortTask/buildTaskStateSummary（第一层内核）导出：getSkills 让主进程拿得到技能清单，
 // abortTask/buildTaskStateSummary 供单测与主进程复用，均为纯查询/标记，不改变默认行为。
 module.exports = { startBackend, getConfig, defaultConfig,
+  // 2026-12-14：交付物发现导出供单测直接断言
+  // （否则只能用正则扒源码文本，扒不出“残渣是否进候选”这种真不变量）
+  discoverArtifactsForConcludeCore,
   // 2026-09-23：循环内上下文压缩的纯计算部分 + 压力判据，导出供单测直接断言
   // （否则测试只能用正则扒源码文本，扒不出「不拆散 tool_calls 配对」这种真正的不变量）
   planLoopCompress, shouldCompressInLoop, splitMessageGroups, compressContextInLoop, inLoopCompressEnabled,

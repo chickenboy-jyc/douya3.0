@@ -13,10 +13,33 @@ def _find_cjk_font():
     return None
 
 
+def _default_filename(title, ext):
+    """
+    默认文件名：《标题》_日期.扩展名（如 活动策划_20261214.xlsx）。
+
+    为什么带日期（2026-12-14 运营反馈）：
+      运营一个月要出好几版同名文件（活动策划 / 名单汇总 / 报名表），
+      不带日期就只能靠“最后修改时间”分辨哪份是哪次的，而那个时间戳在发给别人之后就没了。
+      同一天再生成会同名（覆盖）—— 这是刻意的：日期是为了区分“哪一次活动”，
+      不是为了区分“今天改了几版”；一天内的反复修改应当是同一份文件。
+
+    ★ 只在调用方**没传 filename** 时生效：用户或模型明确给了名字，就一字不改地用。
+      默认值的职责是“不要给出一个让人猜的文件名”，不是替人家命名。
+    """
+    import datetime
+    stamp = datetime.date.today().strftime("%Y%m%d")
+    # 标题里的路径字符不能带进文件名（否则会写到子目录或越界）
+    safe = "".join(c for c in str(title) if c not in '\\/:*?"<>|')
+    # 前导点要去掉：Windows 上 .xlsx 会变成隐藏文件，运营在资源管理器里根本看不见
+    #   （"." / ".." 本身也不是合法文件名，strip('.') 一并解决）
+    safe = safe.strip().strip('.') or "未命名"
+    return f"{safe}_{stamp}{ext}"
+
+
 def main(params):
     title = (params.get("title") or "").strip() or "未命名文档"
     raw = params.get("sections") or "[]"
-    filename = (params.get("filename") or "").strip() or (title + ".pdf")
+    filename = (params.get("filename") or "").strip() or _default_filename(title, ".pdf")
 
     try:
         sections = json.loads(raw)

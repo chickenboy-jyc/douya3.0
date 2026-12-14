@@ -38,7 +38,13 @@ jobs:
       - name: 语法门禁
         run: npm run gate:syntax
 
-      - name: 判据回归（真机 + 合成语料）
+      # `npm test` 跑两个文件：判据回归（tests/checks.test.mjs）
+      # + 工作区扫描排除规则（tests/workspace-scan.test.mjs）。
+      # 后者守的是交付物发现的第 ③ 级「扫盘猜」：真实工作区实测，
+      # `_count2.html` / `_diag/probe.html` / `-p/x.html` 在只排除 `.` 开头的
+      # 旧规则下全被当成交付物报给了用户。同时守反方向的边界：
+      # 显式落账的 `_note.md` 必须照认，否则"不认残渣"会变成"不认用户明确要的东西"。
+      - name: 判据回归（真机 + 合成语料）+ 工作区扫描排除规则
         run: npm test
 
       # 这一道和上面那道不是重复。
