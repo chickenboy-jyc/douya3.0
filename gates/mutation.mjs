@@ -209,23 +209,76 @@ for (const kind of STAGE_KINDS) {
   }
 }
 
+const CTRL_KINDS = [
+  // 游标（advanceCursor）
+  'cursor-back',         // 游标不取 max（重标早期阶段把游标拖回去 —— 真机重跑事故原形）
+  'cursor-ignore-waived', // 游标漏算已豁免阶段（只看 completed）
+  // 修复计数（recordIssue）
+  'attempt-off-by-one',  // needsStrategyChange 阈值差一（晚一轮才喊换策略）
+  'issue-no-cap',        // 不截断 openIssues（账本无限增长）
+  // 恢复方案（planRecovery）
+  'recovery-trust-ledger', // 不信证据、直接信账本（账本说做完就算做完）
+];
+console.log('');
+console.log(`控制器变异：${CTRL_KINDS.length} 种改坏方式，每种都问一遍"有没有人发现"`);
 console.log('─'.repeat(96));
-const crashedAll = crashed.length + aggCrashed.length + stageCrashed.length;
+
+/**
+ * 跑一个测试文件、从它的汇总行里读"失败 N 条"。
+ * 四类变异共用同一套判据：**没产出汇总行 = 跑崩了 ≠ 抓到**（崩溃可能是环境问题）。
+ * 这个判据是被现实教育出来的：`mark-not-record` 那次让测试崩在汇总行之前，
+ * 若把崩溃算成"抓到"，门禁就会替一个根本没验证过的修复背书。
+ */
+function runMutant(file, envKey, kind) {
+  const r = spawnSync(process.execPath, [path.join(ROOT, file)], {
+    cwd: ROOT,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: Object.assign({}, process.env, { [envKey]: kind }),
+    encoding: 'utf8',
+    timeout: 120000,
+  });
+  if (r.error) return { state: 'crashed', why: `子进程未能执行：${r.error.code || r.error.message}` };
+  const out = String(r.stdout || '');
+  const err = String(r.stderr || '');
+  const m = out.match(/断言\s*(\d+)\s*条，失败\s*(\d+)\s*条/);
+  if (!m) return { state: 'crashed', why: `没有断言汇总行（exit=${r.status}）${(err || out).slice(0, 120)}` };
+  return { state: Number(m[2]) > 0 ? 'wired' : 'dead', failedCount: Number(m[2]) };
+}
+
+const ctrlDead = [];
+const ctrlCrashed = [];
+for (const kind of CTRL_KINDS) {
+  const res = runMutant('tests/controller.test.mjs', 'DOUYA_MUTATE_CTRL', kind);
+  if (res.state === 'crashed') {
+    ctrlCrashed.push({ id: kind, why: res.why });
+    console.log(`${pad(kind, 34)} ✗ ${res.why.slice(0, 60)}`);
+  } else if (res.state === 'wired') {
+    console.log(`${pad(kind, 34)} · 接线正常（变异后 ${res.failedCount} 条断言变红）`);
+  } else {
+    ctrlDead.push(kind);
+    console.log(`${pad(kind, 34)} ★ 未接线（控制器改坏，测试仍然全绿）`);
+  }
+}
+
+console.log('─'.repeat(96));
+const crashedAll = crashed.length + aggCrashed.length + stageCrashed.length + ctrlCrashed.length;
 if (crashedAll) {
   console.error(`\n${crashedAll} 个变异体跑崩了（这不算"抓到"，环境或变异体本身有问题）：`);
   for (const x of crashed) console.error(`  [判据] ${x.id}: ${x.why}`);
   for (const x of aggCrashed) console.error(`  [聚合] ${x.id}: ${x.why}`);
   for (const x of stageCrashed) console.error(`  [阶段] ${x.id}: ${x.why}`);
+  for (const x of ctrlCrashed) console.error(`  [控制器] ${x.id}: ${x.why}`);
   process.exit(1);
 }
-const deadAll = dead.length + aggDead.length + stageDead.length;
+const deadAll = dead.length + aggDead.length + stageDead.length + ctrlDead.length;
 if (deadAll) {
   console.error(`\n${deadAll} 处改坏后没有任何断言变红：`);
   for (const id of dead) console.error(`  [判据] ${id}`);
   for (const id of aggDead) console.error(`  [聚合] ${id}`);
   for (const id of stageDead) console.error(`  [阶段] ${id}`);
+  for (const id of ctrlDead) console.error(`  [控制器] ${id}`);
   console.error('\n这类逻辑在报告里照样有结论，但它不约束任何东西。要么补一条能守住它的测试，');
   console.error('要么承认它不是判据。');
   process.exit(1);
 }
-console.log(`全部 ${checks.length} 条判据 + ${AGG_KINDS.length} 种聚合改坏方式 + ${STAGE_KINDS.length} 种阶段改坏方式都接了线：任何一个被改坏，都有断言会红。`);
+console.log(`全部 ${checks.length} 条判据 + ${AGG_KINDS.length} 种聚合改坏方式 + ${STAGE_KINDS.length} 种阶段改坏方式 + ${CTRL_KINDS.length} 种控制器改坏方式都接了线：任何一个被改坏，都有断言会红。`);

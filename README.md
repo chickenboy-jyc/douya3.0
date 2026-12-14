@@ -132,9 +132,9 @@ PASS  syn45-blocked-external    期望 BLOCKED  → 实际 BLOCKED    （环境�
 ```
 
 ```bash
-npm test              # 29 个用例：判据 31 + 聚合 30 + 阶段机 33 + 工作区扫描 3 条断言
+npm test              # 29 个用例：判据 31 + 聚合 30 + 阶段机 33 + 控制器 43 + 工作区扫描 3 条断言
 npm run gate:coverage # 逐条核对：缺哪条判据、哪个终态没人守，都指名道姓地红
-npm run gate:mutation # 把判据 / 聚合 / 阶段账本改坏，测试必须红
+npm run gate:mutation # 把判据 / 聚合 / 阶段账本 / 控制器改坏，测试必须红
 ```
 
 **为什么要三道，而不是一道。** 这三道回答的是三个不同的问题，缺一道就留一种假绿：
@@ -143,7 +143,7 @@ npm run gate:mutation # 把判据 / 聚合 / 阶段账本改坏，测试必须�
 |---|---|---|
 | `npm test` | 跑到的那些对了吗 | 断言总数够就绿。实测：删掉两条判据的语料，断言 20 仍 ≥ 下限 20，照样绿 |
 | `gate:coverage` | 每条判据、每个终态都被断言了吗 | 有断言 ≠ 断言在守着结论。10 条判据曾经"每条都有断言"而实际只有 3 条 |
-| `gate:mutation` | 把判据改坏 / 把结论拼错，有人发现吗 | 这才是唯一能证明"接线了"的那一道 |
+| `gate:mutation` | 把判据改坏 / 把结论拼错 / 把游标算错，有人发现吗 | 这才是唯一能证明"接线了"的那一道。**但它发现不了"断言被删了一条还剩一条红的"**（`known-gaps` #19） |
 
 第二道漏的那种情况不是我猜的：「总数够但局部空」跟我自己在 `docs/known-gaps.md` 第 2 条里
 批评的「判据统计密度、不统计覆盖」是**同一个错误**，我的测试门槛先犯了一遍。
@@ -284,11 +284,11 @@ npm run verify    # 五道门禁串跑
 
 | 门禁 | 内容 | 当前 |
 |---|---|---|
-| `gate:sanitize` | 口令 / 内网 IP / 手机号 / sk- key 形态扫描（326 个文件，含 README 与 LICENSE） | 0 命中 |
-| `gate:syntax` | `node --check` 全量（161 个文件） | 0 失败 |
-| `test` | 判据回归 31/31 + 工作区扫描 3/3 + 聚合结论 30/30 + 阶段机 33/33 | 四个文件全绿 |
+| `gate:sanitize` | 口令 / 内网 IP / 手机号 / sk- key 形态扫描（327 个文件，含 README 与 LICENSE） | 0 命中 |
+| `gate:syntax` | `node --check` 全量（162 个文件） | 0 失败 |
+| `test` | 判据回归 31/31 + 工作区扫描 3/3 + 聚合结论 30/30 + 阶段机 33/33 + 控制器 43/43 | 五个文件全绿 |
 | `gate:coverage` | 逐条核对每条判据的正反两侧，以及三个终态各是否被人守 | 10/10 判据 + 3/3 终态 |
-| `gate:mutation` | 把每条判据的结论反转（10 种）、把聚合逐处改坏（8 种）、把阶段账本改坏（7 种），测试必须变红 | 25/25 接线 |
+| `gate:mutation` | 把每条判据的结论反转（10 种）、把聚合逐处改坏（8 种）、把阶段账本改坏（7 种）、把控制器改坏（5 种），测试必须变红 | 30/30 接线 |
 
 CI 跑的就是这五道（`.github/workflows/ci.yml`），零依赖安装，不需要 Electron 运行时。
 
@@ -399,11 +399,28 @@ $ DOUYA_MUTATE=general_stack_match node tests/checks.test.mjs
 **B/C 结论与呈现**（正控、唯一阻断源、`evaluate` 的报数与直接算的一致、`summarize` 点名缺哪个阶段）。
 `gate:mutation` 加了第三类变异（7 种，源码级变异分别红 10 / 4 / 12 / 1 / 5 / 1 / 2 条）。
 
-**仍然没解决的**（`docs/known-gaps.md` 第 10、15 条）：① 控制器**有没有按顺序调用**这些函数
-仍然零守门员——上面测的是 `markStage` / `waiveStage` 本身，`backend.js` 里 `step()` / `advance()`
-那一层没有任何测试触达（`tests/` 里只有 `workspace-scan` require 了 `backend.js`，
-且只用了它一个导出函数）；② `pptx-v1` 的 `stages` 与 `requiredStages` 恰好全等，
-所以"可选阶段没做不算缺"这条规则目前只有合成契约守着。
+**装配层：`tests/controller.test.mjs`（43 条断言）。** 零件都对、装配错了，是最难发现的一种。
+上一版我在 `known-gaps #15` 里写过"补它要真文件系统，会破坏零依赖几秒跑完"——
+**这句只对 `backend.js` 成立，对控制器核心函数不成立**：`advanceCursor` / `recordIssue` /
+`closeIssue` / `planRecovery` 全是纯函数，`planRecovery` 的签名本身就吃注入的回调
+（`exists` / `sizeOf` / `inspect`…），根本不需要真磁盘。
+
+| 组 | 守的是什么 | 来历 |
+|---|---|---|
+| A 游标单调 | 重标早期阶段不许把游标拖回去；豁免必须计入游标基准 | **真机事故**：旧实现无条件回写，每次跨请求续跑都把游标拉回 build，模型据此重跑了 ppt-generate |
+| B 修复计数 | `maxAttemptsPerIssue:3` ⇒ 第 4 次才换策略；cap 截断；关闭问题必须带证据 | "差一"是注释里最容易写错的地方 |
+| C 恢复方案 | 账本说做完、证据不成立 ⇒ 必须作废退回；`invalidated` 要点名；作废阶段上的 issue 标 stale | 与聚合/阶段两层同源：没有证据不等于证据良好 |
+
+`gate:mutation` 加了第四类变异（5 种，源码级变异分别红 3 / 2 / 1 / 2 / 14 条）。
+过程中两处测试自己写错、靠实测纠正的地方记在 `known-gaps #15`
+（"豁免后标 deliver"测不出豁免占位；用 `deliver` 阶段测不到互斥，因为它的产物判定会先截断）。
+
+**仍然没解决的**（`docs/known-gaps.md` 第 10、15、16 条）：
+① `backend.js` 里的 `step()` / `advance()` / `hasStage` 这些**真正的编排**仍是零触达
+（`tests/` 里只有 `workspace-scan` require 了 `backend.js`，且只用它一个导出函数）——
+把某处 `step('build', ...)` 删掉或把守卫写成 `true`，`npm run verify` 照样全绿；
+② `pptx-v1` 的 `stages` 与 `requiredStages` 恰好全等，"可选阶段没做不算缺"目前只有合成契约守着；
+③ 变异门禁发现不了"断言被删了一条还剩一条红的"（`#19`）。
 
 ---
 
